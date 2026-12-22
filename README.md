@@ -109,7 +109,9 @@ git commit -m "说明本次改动"
 git push
 ```
 
-推送到 `main` 分支后，Actions 自动在 `windows-latest` 上执行 `npm ci` → `npm run tauri build`，并把 `Read King.exe` 与 `Read King_0.1.0_x64-setup.exe` 上传到 Releases 中的「**Read King 最新构建**」预发布条目（标签 `latest`），每次推送覆盖更新。
+推送到 `main` 分支后，Actions 自动在 `windows-latest` 上执行 `npm ci` → `npm run tauri build`，并把安装包与免安装可执行文件上传到 Releases 中的「**Read King 最新构建**」预发布条目（标签 `latest`），每次推送覆盖更新。
+
+> 注：GitHub 会把 Release 附件文件名中的空格显示为 `.`，因此页面上的附件名为 `Read.King_0.1.0_x64-setup.exe` 与 `Read.King.exe`，下载后重命名不影响使用。
 
 ### 2. 正式发版（vX.Y.Z）
 
@@ -126,7 +128,7 @@ git push
    git push origin v0.2.0
    ```
 
-3. Actions 自动构建并生成正式 Release（名称为「Read King v0.2.0」，非预发布），产物为 `Read King.exe` 与 `Read King_0.2.0_x64-setup.exe`
+3. Actions 自动构建并生成正式 Release（名称为「Read King v0.2.0」，非预发布），附件为安装包与免安装可执行文件（`Read.King_0.2.0_x64-setup.exe`、`Read.King.exe`）
 4. 在 GitHub 仓库的 **Actions** 页面查看构建日志，在 **Releases** 页面查看和下载产物
 
 ### 3. 本地可选验证（提交前建议执行）
