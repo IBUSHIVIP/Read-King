@@ -42,6 +42,7 @@
 
 ```text
 ReadKing/
+├─ .github/workflows/release.yml # GitHub Actions：推送后自动打包并发布 Release
 ├─ index.html
 ├─ package.json
 ├─ vite.config.ts
@@ -95,25 +96,44 @@ npm run build            # 仅做前端类型检查 + 打包
 cargo test --manifest-path src-tauri/Cargo.toml   # 运行 Rust 单元测试
 ```
 
-## 七、发版操作步骤（v0.1.0 起）
+## 七、发版与自动打包（GitHub Actions）
+
+本地开发**不需要**执行 `npm run tauri build` 打包。打包与发布由 GitHub Actions 在云端完成（配置文件：`.github/workflows/release.yml`），产物直接显示在仓库的 **Releases** 页面。
+
+### 1. 日常推送（自动更新「最新构建」）
+
+```powershell
+cd ReadKing
+git add -A
+git commit -m "说明本次改动"
+git push
+```
+
+推送到 `main` 分支后，Actions 自动在 `windows-latest` 上执行 `npm ci` → `npm run tauri build`，并把 `Read King.exe` 与 `Read King_0.1.0_x64-setup.exe` 上传到 Releases 中的「**Read King 最新构建**」预发布条目（标签 `latest`），每次推送覆盖更新。
+
+### 2. 正式发版（vX.Y.Z）
 
 1. **同步版本号**（三处保持一致）：
    - `package.json` → `version`
    - `src-tauri/Cargo.toml` → `version`
    - `src-tauri/tauri.conf.json` → `version`
-2. **安装依赖**：`npm install`
-3. **校验前端**：`npm run build`（`vue-tsc --noEmit` 无报错、Vite 打包成功）
-4. **运行单元测试**：`cargo test --manifest-path src-tauri/Cargo.toml`（全部通过）
-5. **构建安装包**：`npm run tauri build`
-   - 产物 1：`src-tauri/target/release/Read King.exe`（可执行文件）
-   - 产物 2：`src-tauri/target/release/bundle/nsis/Read King_<版本>_x64-setup.exe`（NSIS 安装包）
-6. **冒烟验证清单**：
-   - [ ] 双击安装包可完成安装并启动，窗口标题为「Read King」
-   - [ ] 侧边栏 5 个页面可正常切换，无控制台报错
-   - [ ] 「书源管理 → 导入书源」弹出“入口已预留”提示
-   - [ ] 「设置」中可看到数据目录与数据库路径，文件实际存在
-   - [ ] 切换主题（浅色 / 深色 / 跟随系统）立即生效，重启应用后保持不变
-7. **归档**：将安装包与 `Read King.exe` 放到 `release\` 目录/网盘，记录版本号与更新说明
+2. **提交并打标签推送**：
+
+   ```powershell
+   git commit -am "release: v0.2.0"
+   git tag v0.2.0
+   git push
+   git push origin v0.2.0
+   ```
+
+3. Actions 自动构建并生成正式 Release（名称为「Read King v0.2.0」，非预发布），产物为 `Read King.exe` 与 `Read King_0.2.0_x64-setup.exe`
+4. 在 GitHub 仓库的 **Actions** 页面查看构建日志，在 **Releases** 页面查看和下载产物
+
+### 3. 本地可选验证（提交前建议执行）
+
+- `npm run build`：`vue-tsc --noEmit` 无报错、Vite 打包成功
+- `cargo test --manifest-path src-tauri/Cargo.toml`：4 项单元测试全部通过
+- 本地如自行执行过 `npm run tauri build`，产物会落在 `src-tauri/target/release/`（已被 `.gitignore` 忽略，不会提交）
 
 ## 八、常见问题
 

@@ -1,0 +1,64 @@
+name: Release
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-and-release:
+    name: Build & Release (Windows x64)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Setup Rust (stable MSVC)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Cache Rust build
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Build and publish to GitHub Releases
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tagName: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'latest' }}
+          releaseName: ${{ startsWith(github.ref, 'refs/tags/v') && format('Read King {0}', github.ref_name) || 'Read King 最新构建' }}
+          releaseBody: |
+            Read King 自动构建产物（由 GitHub Actions 在推送时自动打包）。
+
+            **下载**
+            - `Read King_<版本>_x64-setup.exe`：Windows 安装包（NSIS，当前用户安装）
+            - `Read King.exe`：免安装可执行文件，直接双击运行
+
+            **说明**
+            - 推送到 `main` 分支会自动更新本「最新构建」预发布条目；推送 `v*` 标签会生成正式版本。
+            - 当前为 v0.1.0 开发预览版（M1 工程骨架）：书架 / 搜索 / 发现 / 书源管理 / 设置 页面框架与本地 SQLite 数据层已就绪；书源导入仅保留入口，待主体功能完成后开发。
+            - 软件不内置任何书源与书籍内容，书源由用户自行导入。
+          releaseDraft: false
+          prerelease: ${{ !startsWith(github.ref, 'refs/tags/v') }}

@@ -12,6 +12,9 @@ dist
 dist-ssr
 *.local
 
+# 本地打包产物（正式产物由 GitHub Actions 自动构建并发布到 Releases）
+release/
+
 # Editor directories and files
 .vscode/*
 !.vscode/extensions.json
