@@ -71,6 +71,12 @@ export interface RemoteBookDetail {
   chapters: TocChapter[];
 }
 
+export interface SwitchCandidate {
+  sourceId: number;
+  sourceName: string;
+  book: SearchBook;
+}
+
 export interface ChapterSummary {
   idx: number;
   title: string;
@@ -137,6 +143,28 @@ export const api = {
       author: author ?? null,
     }),
   refreshBook: (bookId: number) => invoke<BookDetailRow>("refresh_book", { bookId }),
+  switchBookSource: (
+    bookId: number,
+    sourceId: number,
+    bookUrl: string,
+    name?: string | null,
+    author?: string | null,
+    coverUrl?: string | null,
+    intro?: string | null,
+    kind?: string | null,
+    latestChapter?: string | null,
+  ) =>
+    invoke<BookDetailRow>("switch_book_source", {
+      bookId,
+      sourceId,
+      bookUrl,
+      name: name ?? null,
+      author: author ?? null,
+      coverUrl: coverUrl ?? null,
+      intro: intro ?? null,
+      kind: kind ?? null,
+      latestChapter: latestChapter ?? null,
+    }),
 
   // 书架 / 目录 / 正文 / 进度
   getBookDetail: (bookId: number) =>

@@ -537,6 +537,83 @@ impl Db {
         Ok(book_id)
     }
 
+    /// 换源：把书架中的书切到另一个书源，替换详情信息与目录，并清空旧书源的章节缓存。
+    /// 阅读进度按“正文章节序号”近似保留（新源章节数不足时落到最后一章），章内位置归零。
+    pub fn switch_book_source(
+        &self,
+        book_id: i64,
+        source_id: i64,
+        meta: &BookMeta,
+        chapters: &[NewChapter],
+    ) -> SqlResult<()> {
+        let mut conn = self.conn.lock().expect("db mutex poisoned");
+        let tx = conn.transaction()?;
+        let now = now_ms();
+        let old_idx: i64 = tx.query_row(
+            "SELECT read_chapter_index FROM books WHERE id = ?1",
+            params![book_id],
+            |row| row.get(0),
+        )?;
+        // 旧书当前读到的是第几个正文（跳过分卷）
+        let ordinal: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM chapters WHERE book_id = ?1 AND is_volume = 0 AND idx < ?2",
+            params![book_id, old_idx],
+            |row| row.get(0),
+        )?;
+        let real: Vec<&NewChapter> = chapters.iter().filter(|c| !c.is_volume).collect();
+        let new_idx = if real.is_empty() {
+            0
+        } else {
+            let pos = (ordinal.max(0) as usize).min(real.len() - 1);
+            real[pos].idx
+        };
+        let latest = if meta.latest_chapter.trim().is_empty() {
+            chapters
+                .last()
+                .map(|c| c.title.clone())
+                .unwrap_or_default()
+        } else {
+            meta.latest_chapter.clone()
+        };
+        tx.execute(
+            "UPDATE books SET name = ?2, author = ?3, cover_url = ?4, intro = ?5, kind = ?6,
+                    book_url = ?7, source_id = ?8, latest_chapter = ?9,
+                    read_chapter_index = ?10, read_position = 0, updated_at = ?11
+             WHERE id = ?1",
+            params![
+                book_id,
+                meta.name,
+                meta.author,
+                meta.cover_url,
+                meta.intro,
+                meta.kind,
+                meta.book_url,
+                source_id,
+                latest,
+                new_idx,
+                now
+            ],
+        )?;
+        tx.execute("DELETE FROM chapters WHERE book_id = ?1", params![book_id])?;
+        if !chapters.is_empty() {
+            let mut stmt = tx.prepare(
+                "INSERT INTO chapters (book_id, idx, title, url, is_volume, cached, content, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, 0, NULL, ?6)",
+            )?;
+            for ch in chapters {
+                stmt.execute(params![
+                    book_id,
+                    ch.idx,
+                    ch.title,
+                    ch.url,
+                    if ch.is_volume { 1i64 } else { 0i64 },
+                    now
+                ])?;
+            }
+        }
+        tx.commit()
+    }
+
     pub fn get_book_detail(&self, book_id: i64) -> SqlResult<Option<BookDetailRow>> {
         let conn = self.conn.lock().expect("db mutex poisoned");
         conn.query_row(
@@ -712,6 +789,70 @@ mod tests {
         assert_eq!(db.get_setting("theme").unwrap().as_deref(), Some("dark"));
         db.set_setting("theme", "light").unwrap();
         assert_eq!(db.get_setting("theme").unwrap().as_deref(), Some("light"));
+    }
+
+    #[test]
+    fn switch_source_replaces_toc_and_keeps_progress_ordinal() {
+        let db = Db::open_in_memory().unwrap();
+        {
+            let conn = db.conn.lock().unwrap();
+            for (id, name) in [(1i64, "源A"), (2, "源B")] {
+                conn.execute(
+                    "INSERT INTO book_sources (id, name, url, raw_json, created_at, updated_at)
+                     VALUES (?1, ?2, ?3, '{}', 0, 0)",
+                    params![id, name, format!("http://source/{id}")],
+                )
+                .unwrap();
+            }
+        }
+        let meta1 = BookMeta {
+            name: "旧书".into(),
+            author: "作者".into(),
+            book_url: "http://a/1".into(),
+            latest_chapter: "旧最新".into(),
+            ..Default::default()
+        };
+        let chapters1 = vec![
+            NewChapter { idx: 0, title: "卷一".into(), url: "u0".into(), is_volume: true },
+            NewChapter { idx: 1, title: "第一章".into(), url: "u1".into(), is_volume: false },
+            NewChapter { idx: 2, title: "第二章".into(), url: "u2".into(), is_volume: false },
+            NewChapter { idx: 3, title: "第三章".into(), url: "u3".into(), is_volume: false },
+        ];
+        let id = db.save_book(1, &meta1, &chapters1).unwrap();
+        db.save_chapter_content(id, 3, "旧源缓存").unwrap();
+        assert!(db.update_read_progress(id, 3, 120).unwrap());
+
+        let meta2 = BookMeta {
+            name: "新书".into(),
+            author: "新作者".into(),
+            cover_url: "http://b/cover".into(),
+            intro: "新简介".into(),
+            kind: "玄幻".into(),
+            book_url: "http://b/1".into(),
+            latest_chapter: "新最新".into(),
+        };
+        let chapters2 = vec![
+            NewChapter { idx: 0, title: "新1".into(), url: "n0".into(), is_volume: false },
+            NewChapter { idx: 1, title: "新2".into(), url: "n1".into(), is_volume: false },
+            NewChapter { idx: 2, title: "新3".into(), url: "n2".into(), is_volume: false },
+        ];
+        db.switch_book_source(id, 2, &meta2, &chapters2).unwrap();
+
+        let d = db.get_book_detail(id).unwrap().unwrap();
+        assert_eq!(d.name, "新书");
+        assert_eq!(d.author, "新作者");
+        assert_eq!(d.source_id, Some(2));
+        assert_eq!(d.book_url, "http://b/1");
+        assert_eq!(d.latest_chapter, "新最新");
+        // 旧书读到第三章（第三个正文章节），换源后对应新源第三个正文章节
+        assert_eq!(d.read_chapter_index, 2);
+        assert_eq!(d.read_position, 0);
+
+        let list = db.list_chapters(id).unwrap();
+        assert_eq!(list.len(), 3);
+        assert!(list.iter().all(|c| !c.cached));
+        assert_eq!(list[2].title, "新3");
+        assert_eq!(list[2].idx, 2);
     }
 
     #[test]

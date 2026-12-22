@@ -244,6 +244,98 @@ pub fn refresh_book(state: State<'_, AppState>, book_id: i64) -> Result<BookDeta
         .ok_or_else(|| "书籍不存在".to_string())
 }
 
+fn first_non_empty(parts: &[&str]) -> String {
+    for p in parts {
+        if !p.trim().is_empty() {
+            return p.to_string();
+        }
+    }
+    String::new()
+}
+
+/// 换源：把书架里的某本书切换到另一个书源（重新解析详情与目录；失败时不改动原数据）。
+#[allow(clippy::too_many_arguments)]
+#[tauri::command(async)]
+pub fn switch_book_source(
+    state: State<'_, AppState>,
+    book_id: i64,
+    source_id: i64,
+    book_url: String,
+    name: Option<String>,
+    author: Option<String>,
+    cover_url: Option<String>,
+    intro: Option<String>,
+    kind: Option<String>,
+    latest_chapter: Option<String>,
+) -> Result<BookDetailRow, String> {
+    let detail = state
+        .db
+        .get_book_detail(book_id)
+        .map_err(db_err)?
+        .ok_or_else(|| "书籍不存在".to_string())?;
+    let source = state
+        .db
+        .get_book_source(source_id)
+        .map_err(db_err)?
+        .ok_or_else(|| "书源不存在或已被删除".to_string())?;
+    let info = engine::book_info(&source, &book_url)?;
+    let final_name = first_non_empty(&[
+        info.name.as_str(),
+        name.as_deref().unwrap_or(""),
+        detail.name.as_str(),
+    ]);
+    if final_name.trim().is_empty() {
+        return Err("书籍详情解析失败：书名为空，书源规则可能已失效".to_string());
+    }
+    let chapters = engine::toc(&source, &info.toc_url)?;
+    if chapters.is_empty() {
+        return Err("新书源目录为空（目录规则可能已失效），未切换".to_string());
+    }
+    let list = to_new_chapters(&chapters);
+    let meta = BookMeta {
+        name: final_name,
+        author: first_non_empty(&[
+            info.author.as_str(),
+            author.as_deref().unwrap_or(""),
+            detail.author.as_str(),
+        ]),
+        cover_url: first_non_empty(&[
+            info.cover_url.as_str(),
+            cover_url.as_deref().unwrap_or(""),
+            detail.cover_url.as_str(),
+        ]),
+        intro: first_non_empty(&[
+            info.intro.as_str(),
+            intro.as_deref().unwrap_or(""),
+            detail.intro.as_str(),
+        ]),
+        kind: first_non_empty(&[
+            info.kind.as_str(),
+            kind.as_deref().unwrap_or(""),
+            detail.kind.as_str(),
+        ]),
+        book_url: if info.book_url.trim().is_empty() {
+            detail.book_url.clone()
+        } else {
+            info.book_url
+        },
+        latest_chapter: first_non_empty(&[
+            info.latest_chapter.as_str(),
+            latest_chapter.as_deref().unwrap_or(""),
+            detail.latest_chapter.as_str(),
+        ]),
+    };
+    state
+        .db
+        .switch_book_source(book_id, source_id, &meta, &list)
+        .map_err(db_err)?;
+    state
+        .db
+        .get_book_detail(book_id)
+        .map_err(db_err)?
+        .ok_or_else(|| "书籍不存在".to_string())
+}
+
 // ---------------------------------------------------------------------------
 // 书架 / 目录 / 正文 / 进度
 // ---------------------------------------------------------------------------

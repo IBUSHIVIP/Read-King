@@ -33,6 +33,7 @@ pub fn run() {
             commands::fetch_book_detail,
             commands::add_to_shelf,
             commands::refresh_book,
+            commands::switch_book_source,
             commands::get_book_detail,
             commands::list_chapters,
             commands::get_chapter_content,

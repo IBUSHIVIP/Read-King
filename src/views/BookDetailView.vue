@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
-import { api } from "../api";
+import { api, type BookDetailRow, type SwitchCandidate } from "../api";
 import { toast } from "../composables/toast";
+import SourceSwitchDialog from "../components/SourceSwitchDialog.vue";
 
 interface ViewBook {
   id: number | null;
@@ -14,6 +15,7 @@ interface ViewBook {
   latestChapter: string;
   sourceId: number | null;
   sourceName: string;
+  bookUrl: string;
   readChapterIndex: number;
   readPosition: number;
 }
@@ -34,8 +36,51 @@ const book = ref<ViewBook | null>(null);
 const chapters = ref<ViewChapter[]>([]);
 const adding = ref(false);
 const refreshing = ref(false);
+const switchOpen = ref(false);
+const switchingKey = ref<string | null>(null);
 
 const inShelf = computed(() => book.value?.id != null && book.value.id > 0);
+const currentName = computed(() => book.value?.name || String(route.query.name || ""));
+const currentAuthor = computed(() => book.value?.author || String(route.query.author || ""));
+const currentSourceId = computed<number | null>(() => {
+  if (book.value?.sourceId != null) return book.value.sourceId;
+  const q = Number(route.query.sourceId);
+  return q > 0 ? q : null;
+});
+const currentBookUrl = computed(
+  () => book.value?.bookUrl || String(route.query.bookUrl || "")
+);
+const canSwitch = computed(
+  () => currentName.value.trim().length > 0 || currentAuthor.value.trim().length > 0
+);
+
+function toViewBook(detail: BookDetailRow): ViewBook {
+  return {
+    id: detail.id,
+    name: detail.name,
+    author: detail.author,
+    coverUrl: detail.coverUrl,
+    intro: detail.intro,
+    kind: detail.kind,
+    latestChapter: detail.latestChapter,
+    sourceId: detail.sourceId,
+    sourceName: detail.sourceName,
+    bookUrl: detail.bookUrl,
+    readChapterIndex: detail.readChapterIndex,
+    readPosition: detail.readPosition,
+  };
+}
+
+function toViewChapters(
+  list: { idx?: number; title: string; url: string; isVolume: boolean }[]
+): ViewChapter[] {
+  return list.map((c, i) => ({
+    idx: c.idx ?? i,
+    title: c.title,
+    url: c.url,
+    isVolume: c.isVolume,
+  }));
+}
 const realChapters = computed(() => chapters.value.filter((c) => !c.isVolume));
 const startIndex = computed(() => {
   const list = realChapters.value;
@@ -65,26 +110,9 @@ async function load() {
       const id = Number(q.id);
       const detail = await api.getBookDetail(id);
       if (!detail) throw new Error("书籍不存在或已从书架上移除");
-      book.value = {
-        id: detail.id,
-        name: detail.name,
-        author: detail.author,
-        coverUrl: detail.coverUrl,
-        intro: detail.intro,
-        kind: detail.kind,
-        latestChapter: detail.latestChapter,
-        sourceId: detail.sourceId,
-        sourceName: detail.sourceName,
-        readChapterIndex: detail.readChapterIndex,
-        readPosition: detail.readPosition,
-      };
       const list = await api.listChapters(id);
-      chapters.value = list.map((c) => ({
-        idx: c.idx,
-        title: c.title,
-        url: c.url,
-        isVolume: c.isVolume,
-      }));
+      book.value = toViewBook(detail);
+      chapters.value = toViewChapters(list);
     } else {
       const sourceId = Number(q.sourceId);
       const bookUrl = String(q.bookUrl || "");
@@ -100,15 +128,11 @@ async function load() {
         latestChapter: remote.info.latestChapter,
         sourceId,
         sourceName: String(q.sourceName || ""),
+        bookUrl,
         readChapterIndex: 0,
         readPosition: 0,
       };
-      chapters.value = remote.chapters.map((c, i) => ({
-        idx: i,
-        title: c.title,
-        url: c.url,
-        isVolume: c.isVolume,
-      }));
+      chapters.value = toViewChapters(remote.chapters);
       if (!remote.info.name && !q.name) {
         toast("书源详情规则没有解析出书名，可能该规则已失效", "warning", 4500);
       }
@@ -129,31 +153,14 @@ async function addToShelf() {
   try {
     const id = await api.addToShelf(sourceId, bookUrl, b.name, b.author);
     toast(`《${b.name}》已加入书架`, "success");
-    let next: ViewBook = { ...b, id };
+    let next: ViewBook = { ...b, id, bookUrl: bookUrl || b.bookUrl };
     const detail = await api.getBookDetail(id);
     if (detail) {
-      next = {
-        id,
-        name: detail.name || b.name,
-        author: detail.author || b.author,
-        coverUrl: detail.coverUrl || b.coverUrl,
-        intro: detail.intro || b.intro,
-        kind: detail.kind || b.kind,
-        latestChapter: detail.latestChapter || b.latestChapter,
-        sourceId,
-        sourceName: detail.sourceName || b.sourceName,
-        readChapterIndex: detail.readChapterIndex,
-        readPosition: detail.readPosition,
-      };
+      next = toViewBook(detail);
     }
     book.value = next;
     const list = await api.listChapters(id);
-    chapters.value = list.map((c) => ({
-      idx: c.idx,
-      title: c.title,
-      url: c.url,
-      isVolume: c.isVolume,
-    }));
+    chapters.value = toViewChapters(list);
   } catch (err) {
     toast(`加入书架失败：${errorText(err)}`, "warning", 6000);
   } finally {
@@ -168,31 +175,65 @@ async function refreshToc() {
   refreshing.value = true;
   try {
     const detail = await api.refreshBook(id);
-    book.value = {
-      id,
-      name: detail.name || b.name,
-      author: detail.author || b.author,
-      coverUrl: detail.coverUrl || b.coverUrl,
-      intro: detail.intro || b.intro,
-      kind: detail.kind || b.kind,
-      latestChapter: detail.latestChapter || b.latestChapter,
-      sourceId: detail.sourceId,
-      sourceName: detail.sourceName || b.sourceName,
-      readChapterIndex: detail.readChapterIndex,
-      readPosition: detail.readPosition,
-    };
+    book.value = toViewBook(detail);
     const list = await api.listChapters(id);
-    chapters.value = list.map((c) => ({
-      idx: c.idx,
-      title: c.title,
-      url: c.url,
-      isVolume: c.isVolume,
-    }));
+    chapters.value = toViewChapters(list);
     toast(`目录已刷新，共 ${list.length} 章`, "success");
   } catch (err) {
     toast(`刷新失败：${errorText(err)}`, "warning", 6000);
   } finally {
     refreshing.value = false;
+  }
+}
+
+function openSwitchDialog() {
+  if (!canSwitch.value) {
+    toast("当前书籍缺少书名信息，无法搜索可换书源", "warning");
+    return;
+  }
+  switchOpen.value = true;
+}
+
+async function applySwitch(c: SwitchCandidate) {
+  if (switchingKey.value) return;
+  switchingKey.value = `${c.sourceId}|${c.book.bookUrl}`;
+  try {
+    const b = book.value;
+    if (b?.id) {
+      const detail = await api.switchBookSource(
+        b.id,
+        c.sourceId,
+        c.book.bookUrl,
+        c.book.name,
+        c.book.author,
+        c.book.coverUrl,
+        c.book.intro,
+        c.book.kind,
+        c.book.lastChapter,
+      );
+      const list = await api.listChapters(b.id);
+      book.value = toViewBook(detail);
+      chapters.value = toViewChapters(list);
+      switchOpen.value = false;
+      toast(`已切换到「${c.sourceName}」，阅读进度已尽量保留`, "success", 4500);
+    } else {
+      switchOpen.value = false;
+      await router.replace({
+        path: "/book",
+        query: {
+          sourceId: String(c.sourceId),
+          sourceName: c.sourceName,
+          bookUrl: c.book.bookUrl,
+          name: c.book.name,
+          author: c.book.author,
+          cover: c.book.coverUrl,
+        },
+      });
+    }
+  } catch (err) {
+    toast(`换源失败：${errorText(err)}`, "warning", 6500);
+  } finally {
+    switchingKey.value = null;
   }
 }
 
@@ -238,6 +279,7 @@ watch(
       </div>
       <div class="page-actions">
         <button class="btn" @click="goBack">返回</button>
+        <button v-if="canSwitch && !loading" class="btn" @click="openSwitchDialog">换源</button>
         <button v-if="inShelf" class="btn" :disabled="refreshing" @click="refreshToc">
           {{ refreshing ? "刷新中…" : "刷新目录" }}
         </button>
@@ -260,6 +302,7 @@ watch(
         <p class="empty-desc">{{ error }}</p>
         <div class="row" style="margin-top: 16px">
           <button class="btn btn-primary" @click="load">重试</button>
+          <button v-if="canSwitch" class="btn" @click="openSwitchDialog">换源</button>
           <button class="btn" @click="goBack">返回</button>
         </div>
       </div>
@@ -316,6 +359,17 @@ watch(
         </div>
       </div>
     </template>
+
+    <SourceSwitchDialog
+      :open="switchOpen"
+      :book-name="currentName"
+      :author="currentAuthor"
+      :current-source-id="currentSourceId"
+      :current-book-url="currentBookUrl"
+      :switching-key="switchingKey"
+      @close="switchOpen = false"
+      @select="applySwitch"
+    />
   </section>
 </template>
 

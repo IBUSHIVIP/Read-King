@@ -16,7 +16,7 @@ const roadmap: { name: string; status: Status; note: string }[] = [
   { name: "Legado 书源规则引擎（HTML / XPath / JSON / JS / 正则）", status: "done", note: "已完成" },
   { name: "书源导入与管理（662.json 导入即可用）", status: "done", note: "已完成" },
   { name: "多书源并发搜索 / 书籍详情 / 目录 / 正文", status: "done", note: "已完成" },
-  { name: "阅读器与书架（排版、字号、目录、阅读进度）", status: "done", note: "已完成" },
+  { name: "阅读器与书架（排版、字号、目录、阅读进度、详情页换源）", status: "done", note: "已完成" },
   { name: "发现页探索 / 书源编辑与分步调试", status: "todo", note: "待开发" },
   { name: "兼容性增强：加密正文、JS DOM 桥接、XPath 高级语法", status: "todo", note: "待开发" },
   { name: "本地书 TXT / EPUB", status: "todo", note: "待开发" },
