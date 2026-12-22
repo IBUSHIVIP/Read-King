@@ -25,10 +25,10 @@ const navItems = [
       <div class="brand">
         <div class="brand-mark">
           <svg viewBox="0 0 64 64" width="30" height="30" aria-hidden="true">
-            <path d="M12 16h14a10 10 0 0 1 10 10v24a7 7 0 0 0-7-7H12z" fill="#f4efe6" />
-            <path d="M52 16H38a10 10 0 0 0-10 10v24a7 7 0 0 1 7-7h17z" fill="#d98a52" />
-            <path d="M19 24h9M19 30h9" stroke="#2b2521" stroke-width="2.4" stroke-linecap="round" />
-            <path d="M36 24h9M36 30h9" stroke="#2b2521" stroke-width="2.4" stroke-linecap="round" />
+            <path d="M12 16h14a10 10 0 0 1 10 10v24a7 7 0 0 0-7-7H12z" fill="var(--brand-left)" />
+            <path d="M52 16H38a10 10 0 0 0-10 10v24a7 7 0 0 1 7-7h17z" fill="var(--brand-right)" />
+            <path d="M19 24h9M19 30h9" stroke="var(--brand-ink)" stroke-width="2.4" stroke-linecap="round" />
+            <path d="M36 24h9M36 30h9" stroke="var(--brand-ink)" stroke-width="2.4" stroke-linecap="round" />
           </svg>
         </div>
         <div class="brand-text">

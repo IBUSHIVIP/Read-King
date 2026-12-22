@@ -28,18 +28,18 @@ import { toasts } from "../composables/toast";
 .toast {
   padding: 10px 20px;
   border-radius: 999px;
-  background: #2b2521;
-  color: #fbf8f2;
+  background: #15423a;
+  color: #f2fffb;
   font-size: 13px;
   line-height: 1.4;
-  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.24);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.2);
   max-width: 70vw;
 }
 .toast-warning {
-  background: #8a4b1c;
+  background: #b9740f;
 }
 .toast-success {
-  background: #2f6e4a;
+  background: #12876f;
 }
 .toast-enter-active,
 .toast-leave-active {

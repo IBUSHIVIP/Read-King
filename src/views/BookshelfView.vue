@@ -207,7 +207,7 @@ onMounted(refresh);
   font-size: 30px;
   font-weight: 700;
   color: var(--accent);
-  box-shadow: 0 4px 14px rgba(70, 45, 20, 0.12);
+  box-shadow: 0 6px 18px rgba(15, 110, 95, 0.12);
 }
 
 .book-cover img {

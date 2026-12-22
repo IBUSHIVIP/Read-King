@@ -1,35 +1,41 @@
 :root {
-  --bg: #f4efe6;
-  --bg-elev: #fbf8f2;
-  --bg-elev-2: #f0e9dc;
-  --bg-side: #eae1d2;
-  --side-border: #dcd0be;
-  --side-text: #3d3128;
-  --side-text-dim: #857463;
-  --side-hover: rgba(90, 60, 30, 0.07);
-  --side-active-bg: rgba(176, 94, 42, 0.14);
-  --side-active-text: #8a4419;
-  --side-accent: #b05e2a;
-  --side-dot: #3f8f5f;
-  --brand-mark-bg: #ddd0bc;
-  --text: #2a241f;
-  --text-2: #6f645a;
-  --text-3: #97897b;
-  --border: #e3d9c9;
-  --accent: #b05e2a;
-  --accent-strong: #974e20;
-  --accent-soft: rgba(176, 94, 42, 0.12);
-  --ok: #3f8f5f;
-  --ok-soft: rgba(63, 143, 95, 0.13);
-  --warn: #c9882b;
-  --warn-soft: rgba(201, 136, 43, 0.14);
-  --shadow: 0 8px 24px rgba(70, 45, 20, 0.07);
-  --radius: 14px;
+  --bg: #f1fbf7;
+  --bg-grad: linear-gradient(155deg, #f5fefa 0%, #ecfaf6 52%, #f7fcf2 100%);
+  --bg-elev: #ffffff;
+  --bg-elev-2: #e7f7f1;
+  --bg-side: #dff5ed;
+  --side-border: #c9ece1;
+  --side-text: #1b443c;
+  --side-text-dim: #5b8177;
+  --side-hover: rgba(18, 168, 138, 0.09);
+  --side-active-bg: rgba(18, 168, 138, 0.15);
+  --side-active-text: #0a7c67;
+  --side-accent: #13b893;
+  --side-dot: #20c07f;
+  --brand-mark-bg: #c5efe2;
+  --brand-left: #ffffff;
+  --brand-right: #16b894;
+  --brand-ink: #0c6e5c;
+  --text: #14332d;
+  --text-2: #4f6f67;
+  --text-3: #7e9991;
+  --border: #d2ece3;
+  --accent: #12a88a;
+  --accent-strong: #0b8a71;
+  --accent-soft: rgba(18, 168, 138, 0.12);
+  --ok: #16a36a;
+  --ok-soft: rgba(22, 163, 106, 0.12);
+  --warn: #e5931a;
+  --warn-soft: rgba(229, 147, 26, 0.14);
+  --shadow: 0 10px 28px rgba(15, 110, 95, 0.08);
+  --overlay: rgba(10, 45, 40, 0.38);
+  --radius: 16px;
   color-scheme: light;
 }
 
 [data-theme="dark"] {
   --bg: #1b1815;
+  --bg-grad: #1b1815;
   --bg-elev: #24201c;
   --bg-elev-2: #2d2823;
   --bg-side: #14110e;
@@ -42,6 +48,9 @@
   --side-accent: #d98a52;
   --side-dot: #6fbf8f;
   --brand-mark-bg: #3a322c;
+  --brand-left: #f4efe6;
+  --brand-right: #d98a52;
+  --brand-ink: #2b2521;
   --text: #ece4d9;
   --text-2: #a99d8f;
   --text-3: #7d7266;
@@ -54,6 +63,7 @@
   --warn: #dba14a;
   --warn-soft: rgba(219, 161, 74, 0.16);
   --shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
+  --overlay: rgba(0, 0, 0, 0.5);
   color-scheme: dark;
 }
 
@@ -73,7 +83,7 @@ body {
     "Noto Sans CJK SC", sans-serif;
   font-size: 14px;
   color: var(--text);
-  background: var(--bg);
+  background: var(--bg-grad, var(--bg));
   -webkit-font-smoothing: antialiased;
   user-select: none;
   overflow: hidden;
@@ -470,7 +480,7 @@ body {
 .modal-mask {
   position: fixed;
   inset: 0;
-  background: rgba(20, 14, 8, 0.45);
+  background: var(--overlay);
   backdrop-filter: blur(2px);
   display: grid;
   place-items: center;

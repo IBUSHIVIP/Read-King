@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
-import { api, type BookDetailRow, type ChapterSummary } from "../api";
+import { api, type BookDetailRow, type ChapterSummary, type SwitchCandidate } from "../api";
 import { toast } from "../composables/toast";
+import SourceSwitchDialog from "../components/SourceSwitchDialog.vue";
 
 const FONT_KEY = "readking:reader-font";
 
@@ -18,6 +19,8 @@ const loadingContent = ref(false);
 const error = ref("");
 const bookError = ref("");
 const showToc = ref(false);
+const showSwitch = ref(false);
+const switchingKey = ref<string | null>(null);
 const fontSize = ref(clampFont(Number(localStorage.getItem(FONT_KEY)) || 19));
 const cache = new Map<number, string>();
 const pageEl = ref<HTMLElement | null>(null);
@@ -158,6 +161,64 @@ function backToBook() {
   router.push({ path: "/book", query: { id: String(bookId.value) } });
 }
 
+function openSwitchDialog() {
+  if (!detail.value) {
+    toast("书籍信息尚未加载完成，暂时无法换源", "warning");
+    return;
+  }
+  if (!detail.value.name.trim() && !detail.value.author.trim()) {
+    toast("当前书籍缺少书名和作者，无法搜索可换书源", "warning");
+    return;
+  }
+  showSwitch.value = true;
+}
+
+async function applySwitch(c: SwitchCandidate) {
+  if (switchingKey.value) return;
+  const id = bookId.value;
+  const oldIdx = currentIdx.value;
+  const oldPos = currentPos.value;
+  switchingKey.value = `${c.sourceId}|${c.book.bookUrl}`;
+  try {
+    // 先把当前阅读章节写入进度，换源后后端按正文章节序号映射到新书源
+    if (oldIdx >= 0) {
+      await api.updateReadProgress(id, oldIdx, 0);
+    }
+    const nextDetail = await api.switchBookSource(
+      id,
+      c.sourceId,
+      c.book.bookUrl,
+      c.book.name,
+      c.book.author,
+      c.book.coverUrl,
+      c.book.intro,
+      c.book.kind,
+      c.book.lastChapter,
+    );
+    const list = await api.listChapters(id);
+    const real = list.filter((ch) => !ch.isVolume);
+    if (real.length === 0) {
+      throw new Error("新书源目录为空，未完成切换");
+    }
+    detail.value = nextDetail;
+    chapters.value = list;
+    cache.clear();
+    // 后端返回的 read_chapter_index 已按旧源“第几个正文章节”换算到新源
+    let target = real.find((ch) => ch.idx === nextDetail.readChapterIndex)?.idx;
+    if (target === undefined && oldPos >= 0) {
+      target = real[Math.min(oldPos, real.length - 1)]?.idx;
+    }
+    if (target === undefined) target = real[0].idx;
+    showSwitch.value = false;
+    await goChapter(target, true);
+    toast(`已切换到「${c.sourceName}」，已定位到当前阅读章节`, "success", 4500);
+  } catch (err) {
+    toast(`换源失败：${errorText(err)}`, "warning", 6500);
+  } finally {
+    switchingKey.value = null;
+  }
+}
+
 function onKey(e: KeyboardEvent) {
   const target = e.target as HTMLElement | null;
   if (target && ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName)) return;
@@ -207,6 +268,9 @@ onUnmounted(() => {
       <div class="tb-left">
         <button class="btn btn-ghost btn-sm" @click="backToBook">← 详情</button>
         <button class="btn btn-sm" @click="showToc = true">目录</button>
+        <button v-if="detail" class="btn btn-sm" :disabled="!!switchingKey" @click="openSwitchDialog">
+          {{ switchingKey ? "换源中…" : "换源" }}
+        </button>
       </div>
       <div class="tb-title">
         <span class="tb-book">{{ detail?.name || "阅读" }}</span>
@@ -231,6 +295,7 @@ onUnmounted(() => {
         <p class="empty-desc">{{ bookError }}</p>
         <div class="row" style="margin-top: 16px">
           <button class="btn btn-primary" @click="loadBook">重试</button>
+          <button v-if="detail" class="btn" :disabled="!!switchingKey" @click="openSwitchDialog">换源</button>
           <button class="btn" @click="backToBook">返回详情</button>
         </div>
       </div>
@@ -281,6 +346,17 @@ onUnmounted(() => {
         </aside>
       </div>
     </transition>
+
+    <SourceSwitchDialog
+      :open="showSwitch"
+      :book-name="detail?.name || ''"
+      :author="detail?.author || ''"
+      :current-source-id="detail?.sourceId ?? null"
+      :current-book-url="detail?.bookUrl || ''"
+      :switching-key="switchingKey"
+      @close="showSwitch = false"
+      @select="applySwitch"
+    />
   </section>
 </template>
 
@@ -413,7 +489,7 @@ onUnmounted(() => {
 .toc-mask {
   position: fixed;
   inset: 0;
-  background: rgba(20, 14, 8, 0.36);
+  background: var(--overlay);
   z-index: 800;
   display: flex;
   justify-content: flex-end;
