@@ -77,7 +77,11 @@ const navItems = [
     </aside>
 
     <main class="content">
-      <RouterView />
+      <RouterView v-slot="{ Component }">
+        <keep-alive include="SearchView">
+          <component :is="Component" />
+        </keep-alive>
+      </RouterView>
     </main>
 
     <ToastHost />

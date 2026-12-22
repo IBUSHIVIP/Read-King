@@ -7,9 +7,12 @@ type FilterTab = "all" | "enabled" | "disabled";
 
 const sources = ref<BookSourceSummary[]>([]);
 const loading = ref(true);
+const importing = ref(false);
 const keyword = ref("");
 const tab = ref<FilterTab>("all");
-const showImportModal = ref(false);
+const fileInput = ref<HTMLInputElement | null>(null);
+const confirmDelId = ref<number | null>(null);
+let confirmTimer: number | undefined;
 
 const typeNames: Record<number, string> = {
   0: "文本",
@@ -52,6 +55,65 @@ async function loadSources() {
   }
 }
 
+function pickFile() {
+  fileInput.value?.click();
+}
+
+async function onFileChange(e: Event) {
+  const input = e.target as HTMLInputElement;
+  const file = input.files?.[0];
+  input.value = "";
+  if (!file) return;
+  importing.value = true;
+  try {
+    const text = await file.text();
+    const res = await api.importBookSources(text);
+    toast(
+      `导入完成：共 ${res.total} 条，新增 ${res.imported}，更新 ${res.updated}，跳过 ${res.skipped}`,
+      "success",
+      5000,
+    );
+    keyword.value = "";
+    tab.value = "all";
+    await loadSources();
+  } catch (err) {
+    toast(`导入失败：${err}`, "warning", 6000);
+  } finally {
+    importing.value = false;
+  }
+}
+
+async function toggleSource(s: BookSourceSummary) {
+  const next = !s.enabled;
+  try {
+    await api.setBookSourceEnabled(s.id, next);
+    s.enabled = next;
+  } catch (err) {
+    toast(`操作失败：${err}`, "warning");
+  }
+}
+
+async function removeSource(s: BookSourceSummary) {
+  // 第一次点击变成“确认删除？”，3 秒内再次点击才真正删除（避免误删）
+  if (confirmDelId.value !== s.id) {
+    confirmDelId.value = s.id;
+    window.clearTimeout(confirmTimer);
+    confirmTimer = window.setTimeout(() => {
+      if (confirmDelId.value === s.id) confirmDelId.value = null;
+    }, 3000);
+    return;
+  }
+  confirmDelId.value = null;
+  window.clearTimeout(confirmTimer);
+  try {
+    await api.deleteBookSource(s.id);
+    toast(`已删除书源「${s.name}」`, "success");
+    await loadSources();
+  } catch (err) {
+    toast(`删除失败：${err}`, "warning");
+  }
+}
+
 function formatTime(ms: number) {
   if (!ms) return "—";
   return new Date(ms).toLocaleDateString("zh-CN");
@@ -65,18 +127,25 @@ onMounted(loadSources);
     <header class="page-head">
       <div>
         <h1 class="page-title">书源管理</h1>
-        <p class="page-sub">管理 Legado 格式书源 · 书源导入入口已预留</p>
+        <p class="page-sub">管理 Legado 格式书源 · 导入现有书源 JSON 即可直接使用，无需改写规则</p>
       </div>
       <div class="page-actions">
         <button class="btn" @click="loadSources">刷新</button>
-        <button class="btn btn-primary" @click="showImportModal = true">
+        <button class="btn btn-primary" :disabled="importing" @click="pickFile">
           <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
             <path d="M12 3v12" />
             <path d="m7 10 5 5 5-5" />
             <path d="M4 19h16" />
           </svg>
-          导入书源
+          {{ importing ? "正在导入…" : "导入书源" }}
         </button>
+        <input
+          ref="fileInput"
+          class="file-hidden"
+          type="file"
+          accept=".json,application/json,text/plain"
+          @change="onFileChange"
+        />
       </div>
     </header>
 
@@ -131,7 +200,8 @@ onMounted(loadSources);
         </div>
         <h3 class="empty-title">还没有书源</h3>
         <p class="empty-desc">
-          书源导入功能已预留入口，计划在软件主体功能完成后再行开发。届时可导入 Legado 书源 JSON（如 662.json）。
+          点击右上角「导入书源」，选择 Legado 书源 JSON 文件（例如 <code class="code-inline">662.json</code>）。
+          导入完成后，在「搜索」页即可直接使用这些书源。
         </p>
       </div>
 
@@ -144,6 +214,7 @@ onMounted(loadSources);
               <th>类型</th>
               <th>状态</th>
               <th>更新时间</th>
+              <th style="width: 120px">操作</th>
             </tr>
           </thead>
           <tbody>
@@ -155,14 +226,29 @@ onMounted(loadSources);
               <td class="muted">{{ s.groupName || "未分组" }}</td>
               <td class="muted">{{ typeNames[s.sourceType] ?? "其他" }}</td>
               <td>
-                <span class="tag" :class="s.enabled ? 'ok' : ''">
-                  {{ s.enabled ? "已启用" : "已停用" }}
-                </span>
+                <button
+                  class="switch"
+                  :class="{ 'is-on': s.enabled }"
+                  :title="s.enabled ? '点击停用' : '点击启用'"
+                  @click="toggleSource(s)"
+                >
+                  <span class="switch-dot" />
+                </button>
+                <span class="status-text" :class="{ on: s.enabled }">{{ s.enabled ? "已启用" : "已停用" }}</span>
               </td>
               <td class="muted">{{ formatTime(s.updatedAt) }}</td>
+              <td>
+                <button
+                  class="btn btn-ghost btn-sm danger"
+                  :class="{ 'is-confirming': confirmDelId === s.id }"
+                  @click="removeSource(s)"
+                >
+                  {{ confirmDelId === s.id ? "确认删除？" : "删除" }}
+                </button>
+              </td>
             </tr>
             <tr v-if="filtered.length === 0">
-              <td colspan="5" class="muted" style="text-align: center; padding: 28px">
+              <td colspan="6" class="muted" style="text-align: center; padding: 28px">
                 没有符合条件的书源
               </td>
             </tr>
@@ -170,27 +256,14 @@ onMounted(loadSources);
         </table>
       </div>
     </div>
-
-    <transition name="fade">
-      <div v-if="showImportModal" class="modal-mask" @click.self="showImportModal = false">
-        <div class="modal" role="dialog" aria-modal="true" aria-labelledby="import-modal-title">
-          <h3 id="import-modal-title">书源导入 · 入口已预留</h3>
-          <p>
-            导入功能计划在<strong>软件主体功能开发完成之后</strong>再实现。当前版本仅保留入口，点击后的导入流程尚未开放。
-          </p>
-          <p>
-            后续将支持导入 Legado 书源 JSON 文件（例如项目目录下的 <code class="code-inline">662.json</code>），并自动完成解析、去重与分组统计。
-          </p>
-          <div class="modal-foot">
-            <button class="btn btn-primary" @click="showImportModal = false">知道了</button>
-          </div>
-        </div>
-      </div>
-    </transition>
   </section>
 </template>
 
 <style scoped>
+.file-hidden {
+  display: none;
+}
+
 .toolbar {
   display: flex;
   align-items: center;
@@ -254,12 +327,77 @@ onMounted(loadSources);
   color: var(--accent);
 }
 
-.fade-enter-active,
-.fade-leave-active {
-  transition: opacity 0.16s ease;
+.btn-sm {
+  height: 28px;
+  padding: 0 10px;
+  font-size: 12.5px;
+  border-radius: 8px;
 }
-.fade-enter-from,
-.fade-leave-to {
-  opacity: 0;
+
+.btn.danger:hover {
+  color: #c0392b;
+  background: rgba(192, 57, 43, 0.1);
+}
+
+.btn.danger.is-confirming {
+  color: #c0392b;
+  background: rgba(192, 57, 43, 0.12);
+  font-weight: 600;
+}
+
+.switch {
+  position: relative;
+  display: inline-block;
+  vertical-align: middle;
+  width: 34px;
+  height: 20px;
+  border-radius: 999px;
+  border: none;
+  padding: 0;
+  background: var(--bg-elev-2);
+  box-shadow: inset 0 0 0 1px var(--border);
+  cursor: pointer;
+  transition: background 0.16s ease;
+}
+
+.switch-dot {
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--text-3);
+  transition: transform 0.16s ease, background 0.16s ease;
+}
+
+.switch.is-on {
+  background: var(--accent);
+  box-shadow: none;
+}
+
+.switch.is-on .switch-dot {
+  transform: translateX(14px);
+  background: #fff;
+}
+
+.status-text {
+  margin-left: 8px;
+  font-size: 12.5px;
+  color: var(--text-3);
+  white-space: nowrap;
+}
+
+.status-text.on {
+  color: var(--accent);
+}
+
+.table td {
+  white-space: nowrap;
+}
+
+.table td:first-child {
+  white-space: normal;
+  max-width: 360px;
 }
 </style>

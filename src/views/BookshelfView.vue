@@ -1,10 +1,15 @@
 <script setup lang="ts">
 import { onMounted, ref } from "vue";
+import { useRouter } from "vue-router";
 import { api, type BookSummary } from "../api";
 import { toast } from "../composables/toast";
 
+const router = useRouter();
 const books = ref<BookSummary[]>([]);
 const loading = ref(true);
+const busyId = ref<number | null>(null);
+const confirmDelId = ref<number | null>(null);
+let confirmTimer: number | undefined;
 
 async function refresh() {
   loading.value = true;
@@ -17,8 +22,51 @@ async function refresh() {
   }
 }
 
-function openImportLocal() {
-  toast("本地书导入功能将在后续版本开放");
+function openBook(b: BookSummary) {
+  router.push({ path: `/reader/${b.id}` });
+}
+
+function openDetail(b: BookSummary) {
+  router.push({ path: "/book", query: { id: String(b.id) } });
+}
+
+async function refreshBook(b: BookSummary) {
+  if (busyId.value) return;
+  busyId.value = b.id;
+  try {
+    await api.refreshBook(b.id);
+    toast(`《${b.name}》目录已更新`, "success");
+    await refresh();
+  } catch (err) {
+    toast(`刷新失败：${err}`, "warning", 5500);
+  } finally {
+    busyId.value = null;
+  }
+}
+
+async function removeBook(b: BookSummary) {
+  if (busyId.value) return;
+  // 第一次点击变成“确认删除？”，3 秒内再次点击才真正删除
+  if (confirmDelId.value !== b.id) {
+    confirmDelId.value = b.id;
+    window.clearTimeout(confirmTimer);
+    confirmTimer = window.setTimeout(() => {
+      if (confirmDelId.value === b.id) confirmDelId.value = null;
+    }, 3000);
+    return;
+  }
+  confirmDelId.value = null;
+  window.clearTimeout(confirmTimer);
+  busyId.value = b.id;
+  try {
+    await api.deleteBook(b.id);
+    toast(`已删除《${b.name}》`, "success");
+    await refresh();
+  } catch (err) {
+    toast(`删除失败：${err}`, "warning");
+  } finally {
+    busyId.value = null;
+  }
 }
 
 onMounted(refresh);
@@ -33,11 +81,12 @@ onMounted(refresh);
       </div>
       <div class="page-actions">
         <button class="btn" @click="refresh">刷新</button>
-        <button class="btn btn-primary" @click="openImportLocal">
-          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
-            <path d="M12 5v14M5 12h14" />
+        <button class="btn btn-primary" @click="router.push('/search')">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round">
+            <circle cx="11" cy="11" r="7" />
+            <path d="m20 20-3.5-3.5" />
           </svg>
-          导入本地书
+          去搜索找书
         </button>
       </div>
     </header>
@@ -56,19 +105,53 @@ onMounted(refresh);
         </div>
         <h3 class="empty-title">书架还空着</h3>
         <p class="empty-desc">
-          搜索与书源功能完成后，在「搜索」页找到想看的书，加入书架即可在这里开始阅读。
+          到「搜索」页输入书名，找到想看的书后点击「加入书架」，就可以在这里开始阅读了。
         </p>
+        <div style="margin-top: 18px">
+          <button class="btn btn-primary" @click="router.push('/search')">去搜索</button>
+        </div>
       </div>
 
       <div v-else class="book-grid">
-        <article v-for="book in books" :key="book.id" class="book-card">
+        <article v-for="book in books" :key="book.id" class="book-card" @click="openBook(book)">
           <div class="book-cover">
-            <img v-if="book.coverUrl" :src="book.coverUrl" :alt="book.name" />
-            <span v-else>{{ book.name.slice(0, 1) }}</span>
+            <span>{{ book.name.slice(0, 1) }}</span>
+            <img
+              v-if="book.coverUrl"
+              :src="book.coverUrl"
+              :alt="book.name"
+              referrerpolicy="no-referrer"
+              loading="lazy"
+              @error="(e) => ((e.target as HTMLImageElement).style.display = 'none')"
+            />
           </div>
           <div class="book-meta">
-            <div class="book-name">{{ book.name }}</div>
-            <div class="faint">{{ book.author || "佚名" }}</div>
+            <div class="book-name" :title="book.name">{{ book.name }}</div>
+            <div class="faint author-line">{{ book.author || "佚名" }}</div>
+            <div v-if="book.latestChapter" class="faint chapter-line" :title="book.latestChapter">
+              最新：{{ book.latestChapter }}
+            </div>
+            <div class="faint progress-line">
+              {{ book.readChapterIndex > 0 ? `已读至第 ${book.readChapterIndex + 1} 章` : "尚未开始阅读" }}
+            </div>
+          </div>
+          <div class="book-actions" @click.stop>
+            <button
+              class="btn btn-sm"
+              :disabled="busyId === book.id"
+              @click="refreshBook(book)"
+            >
+              {{ busyId === book.id ? "处理中…" : "刷新" }}
+            </button>
+            <button class="btn btn-sm" @click="openDetail(book)">详情</button>
+            <button
+              class="btn btn-sm danger"
+              :class="{ 'is-confirming': confirmDelId === book.id }"
+              :disabled="busyId === book.id"
+              @click="removeBook(book)"
+            >
+              {{ confirmDelId === book.id ? "确认删除？" : "删除" }}
+            </button>
           </div>
         </article>
       </div>
@@ -79,8 +162,8 @@ onMounted(refresh);
 <style scoped>
 .book-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
-  gap: 20px;
+  grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
+  gap: 22px 20px;
   padding: 24px;
 }
 
@@ -88,31 +171,99 @@ onMounted(refresh);
   display: flex;
   flex-direction: column;
   gap: 10px;
+  cursor: pointer;
+  border-radius: 12px;
+  padding: 6px;
+  margin: -6px;
+  transition: background 0.15s ease;
+}
+
+.book-card:hover {
+  background: var(--bg-elev-2);
 }
 
 .book-cover {
+  position: relative;
   aspect-ratio: 3 / 4;
   border-radius: 10px;
   background: var(--bg-elev-2);
   display: grid;
   place-items: center;
   overflow: hidden;
-  font-size: 28px;
+  font-size: 30px;
   font-weight: 700;
   color: var(--accent);
+  box-shadow: 0 4px 14px rgba(70, 45, 20, 0.12);
 }
 
 .book-cover img {
+  position: absolute;
+  inset: 0;
   width: 100%;
   height: 100%;
   object-fit: cover;
 }
 
+.book-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
 .book-name {
   font-size: 13.5px;
-  font-weight: 600;
+  font-weight: 650;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.author-line,
+.chapter-line {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.progress-line {
+  color: var(--accent);
+}
+
+.book-actions {
+  display: flex;
+  gap: 6px;
+  opacity: 0;
+  transition: opacity 0.15s ease;
+}
+
+.book-card:hover .book-actions,
+.book-card:focus-within .book-actions {
+  opacity: 1;
+}
+
+.btn-sm {
+  height: 26px;
+  padding: 0 8px;
+  font-size: 12px;
+  border-radius: 7px;
+  flex: 1;
+  min-width: 0;
+}
+
+.btn.danger:hover {
+  color: #c0392b;
+  background: rgba(192, 57, 43, 0.1);
+}
+
+.btn.danger.is-confirming {
+  color: #c0392b;
+  background: rgba(192, 57, 43, 0.14);
+  font-weight: 600;
+}
+
+.btn:disabled {
+  opacity: 0.55;
+  cursor: default;
 }
 </style>

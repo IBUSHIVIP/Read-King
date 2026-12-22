@@ -1,42 +1,62 @@
 # Read King
 
-**Read King** 是一款基于 **Tauri v2 + Rust + Vue 3 + TypeScript** 的 PC 端小说阅读器，目标功能与 Android「阅读 3.0」（Legado）保持一致，兼容 Legado 书源 JSON 格式。
+**Read King** 是一款基于 **Tauri v2 + Rust + Vue 3 + TypeScript** 的 PC 端小说阅读器，目标功能与 Android「阅读 3.0」（Legado）保持一致，**兼容 Legado 书源 JSON 格式：导入现有书源即可直接搜索、查看详情、读目录、读正文，无需改写书源规则**。
 
-> 当前版本：**v0.1.0 开发预览版（M1 工程骨架）**
+> 当前版本：**v0.1.0 开发预览版**
 
 ## 界面预览
 
-| 书架 | 书源管理 |
+| 书架 | 多书源搜索 |
 |---|---|
-| ![书架](docs/screenshots/01-bookshelf.png) | ![书源管理](docs/screenshots/02-book-sources.png) |
+| ![书架](docs/screenshots/01-bookshelf.png) | ![搜索](docs/screenshots/02-search.png) |
 
-| 导入书源入口（仅预留） | 设置（深色主题） |
+| 书籍详情 | 阅读器 |
 |---|---|
-| ![导入入口](docs/screenshots/03-import-entry.png) | ![设置](docs/screenshots/04-settings-dark.png) |
+| ![详情](docs/screenshots/03-detail.png) | ![阅读器](docs/screenshots/04-reader.png) |
+
+| 书源管理（Legado 书源导入） | 设置（深色主题） |
+|---|---|
+| ![书源管理](docs/screenshots/05-book-sources.png) | ![设置](docs/screenshots/06-settings-dark.png) |
 
 ---
 
-## 一、当前已实现（M1）
+## 一、功能概览
 
 | 模块 | 状态 | 说明 |
 |---|---|---|
 | 工程骨架 | ✅ | Tauri v2 + Vue 3 + Vite + TypeScript，应用图标、窗口配置、NSIS 安装包配置 |
 | 数据库层 | ✅ | SQLite（`rusqlite` bundled），首次启动自动建库建表，`PRAGMA user_version` 版本管理 |
-| 数据表 | ✅ | `settings` / `book_sources` / `books` / `chapters` / `bookmarks` / `read_records` / `replace_rules` / `rss_sources` |
-| IPC 命令 | ✅ | `app_info`、`list_book_sources`、`list_books`、`get_setting`、`set_setting` |
-| 页面框架 | ✅ | 书架 / 搜索 / 发现 / 书源管理 / 设置（侧边栏路由） |
+| 书源导入 | ✅ | 「书源管理 → 导入书源」选择 Legado 书源 JSON（如 `662.json`）即可导入；按「名称 + 地址」去重合并，重复导入为更新；支持启用 / 停用 / 删除、按名称地址分组筛选 |
+| 书源规则引擎 | ✅ | Rust 实现的 Legado 规则解释器：HTML/CSS 选择器、JSONPath、`@js:`/`<js>`（内置 boa JS 引擎 + `java.*` 桥接）、`{{}}` 模板、`##正则##替换`、URL 选项（method / body / headers / charset）、`&&`/`||`/`%%`/`@@` 组合、`nextTocUrl` / `nextContentUrl` 翻页 |
+| 多书源搜索 | ✅ | 8 并发向后端各书源发起搜索，实时进度、可停止；结果按书源分组展示（封面、书名、作者、分类、最新章、字数、简介）；可折叠查看失败原因 |
+| 书籍详情 | ✅ | 实时从书源获取书籍信息与目录（自动识别分卷、自动翻页目录），支持直接「加入书架」 |
+| 阅读器 | ✅ | 章节正文抓取与本地缓存、按段落排版、字号调节（A-/A+，14–32px，记忆到本地）、目录抽屉、上一章 / 下一章、键盘方向键翻页、阅读进度自动保存 |
+| 书架 | ✅ | 封面卡片、最新章、「已读至第 N 章」、刷新目录、查看详情、删除（两次点击确认） |
 | 主题切换 | ✅ | 跟随系统 / 浅色 / 深色，保存到 `settings` 表 |
-| 书源导入 | ⏸ **仅入口** | 「书源管理 → 导入书源」按钮已预留，点击提示功能待开发；按计划在软件主体功能完成后再实现 |
+| 发现页 | ⏸ 占位 | 页面框架已就绪，探索 / 发现书单待后续版本接入 |
+| 其他 | 🚧 规划中 | 书源编辑与调试、本地书 TXT/EPUB、替换净化、备份同步、RSS 等 |
 
-## 二、尚未实现（按路线图推进）
+## 二、Legado 书源兼容说明（如实告知）
 
-- **M2 规则解析引擎（下一步）**：请求层（Header / Cookie / 编码探测 / POST options）、规则链解析（`@css:` / `@json:` / `@xpath:` / `@regex:` / `@js:`、`&&`/`||`/`@@`、`{{}}` 模板、`##正则##替换`）、JS 运行时 + `java.*` 兼容层
-- **M3 书源导入与管理**：导入/导出 Legado 书源 JSON（如项目根目录的 `662.json`）、书源编辑、分步调试、批量有效性检测
-- **M4 书源链路业务**：多源并发搜索与结果合并、发现页、书籍详情、目录、正文、章节缓存
-- **M5 阅读器与书架**：书架管理、阅读排版、主题背景、翻页方式、阅读进度、书签
-- **M6 本地书**：TXT（编码探测 + 目录规则）、EPUB
-- **M7 进阶**：替换净化、整本缓存、备份恢复、WebDAV 同步、TTS、RSS
-- **M8 发布**：安装包、便携版、自动更新、日志
+**已支持**（覆盖 662 条书源中的绝大多数 HTML / JSON 书源）：
+
+- 规则前缀：默认 HTML（Jsoup 风格，如 `tag.a@href`、`class.xxx@text`、`id.list@css:li@tag:a`）、`@json:`、`@css:`；规则前导 `+`、前导 `@`
+- 选择器语法：`.n` 索引（含负数）、`!n` 排除、`:eq(n)` / `:lt(n)` / `:gt(n)`、属性选择器、`@attr` / `@text` / `@textNodes` / `@ownText` / `@html` / `@all` / `@outerHtml`
+- JSONPath 子集：`$.a.b`、`$..key`、`[*]`、索引、并集、切片、过滤 `[?(@.a==1)]`
+- JS：`@js:`、`<js>…</js>`、`{{表达式}}` 模板；`java.*` 常用 API：`ajax` / `connect` / `getString` / `get` / `put` / `base64Decode` / `base64Encode` / `md5Encode` / `md5Encode16` / `urlEncode` / `timeFormat` / `log` / `htmlFormat` / `getStringList`
+- 规则组合：`&&`（换行拼接）、`||`（首个非空）、`%%`（交错）、`@@`（先替换后解析）、`##正则##替换`（含仅删除写法）、`{{key}}` / `{{page}}` 搜索地址模板
+- 请求：GET / POST、`地址,{json选项}`（method、body、headers、charset）、多种字符集自动探测（含 GBK）、Cookie 会话、超时控制
+- 目录 / 正文：`nextTocUrl` 多页目录（最多 30 页去重）、`nextContentUrl` 多页正文拼接（最多 5 页）、`replaceRegex` 正文替换
+
+**暂未支持**（如果书源能搜索但详情 / 目录 / 正文失败，通常就是命中了以下限制）：
+
+- **XPath 规则**（`@xpath:` / `//div/...`，662 条中约 58 条使用）
+- **JS DOM 级脚本**：`java.getElements` / `setContent`、`org.jsoup.*`、`Packages.*`、`android.*` 原生桥（少量书源，如轻菠萝包的目录依赖此类脚本）
+- **加密正文**：`createSymmetricCrypto`（DESede/AES）、`aesBase64DecodeToString`
+- **登录类书源**：`loginUrl` 未接入
+- **发现页**：`exploreUrl` 规则尚未接入（发现页为占位）
+
+> 另外，`662.json` 中有大量第三方站点已下线、域名不可达或需要验证码，与软件本身无关。实测用「斗罗大陆」搜索前 100 个文本源：约 20 个书源正常返回（共 400+ 条结果），其中「松鹤阅读」等源可完整走通 **搜索 → 详情 → 712 章目录 → 正文 → 加入书架 → 下一章 → 阅读进度保存** 全链路；失败的书源可在搜索页底部「失败列表」查看具体原因。
 
 ## 三、目录结构
 
@@ -48,8 +68,8 @@ ReadKing/
 ├─ vite.config.ts
 ├─ src/                          # 前端（Vue 3 + TypeScript）
 │  ├─ main.ts
-│  ├─ App.vue                    # 应用外壳：侧边栏 + 路由出口 + Toast
-│  ├─ router.ts                  # 5 个页面路由（hash 模式）
+│  ├─ App.vue                    # 应用外壳：侧边栏 + 路由出口（搜索页 keep-alive）+ Toast
+│  ├─ router.ts                  # 页面路由：书架 / 搜索 / 发现 / 书源 / 设置 / 详情 / 阅读
 │  ├─ api.ts                     # 对 Rust 命令的类型化封装
 │  ├─ store.ts                   # 全局应用信息
 │  ├─ theme.ts                   # 主题切换（持久化到数据库 settings 表）
@@ -57,10 +77,12 @@ ReadKing/
 │  ├─ composables/toast.ts       # 轻提示
 │  ├─ components/ToastHost.vue
 │  └─ views/
-│     ├─ BookshelfView.vue       # 书架（空状态）
-│     ├─ SearchView.vue          # 搜索（界面骨架）
-│     ├─ ExploreView.vue         # 发现（界面骨架）
-│     ├─ BookSourceView.vue      # 书源管理 + 导入书源入口
+│     ├─ BookshelfView.vue       # 书架
+│     ├─ SearchView.vue          # 多书源并发搜索
+│     ├─ BookDetailView.vue      # 书籍详情（实时详情 / 书架详情）
+│     ├─ ReaderView.vue          # 阅读器
+│     ├─ ExploreView.vue         # 发现（占位）
+│     ├─ BookSourceView.vue      # 书源管理：导入 / 启停 / 删除 / 筛选
 │     └─ SettingsView.vue        # 设置：主题 / 数据路径 / 开发进度
 └─ src-tauri/                    # 后端（Rust）
    ├─ Cargo.toml
@@ -71,13 +93,20 @@ ReadKing/
       ├─ main.rs
       ├─ lib.rs                  # 应用入口：初始化数据库、注册命令
       ├─ db.rs                   # 数据表结构、迁移、查询方法、单元测试
-      └─ commands.rs             # Tauri IPC 命令
+      ├─ source.rs               # Legado 书源 JSON 解析（RuleSearch / RuleBookInfo / RuleToc / RuleContent）
+      ├─ commands.rs             # Tauri IPC 命令（书源、搜索、详情、书架、目录、正文、进度、设置）
+      └─ engine/
+         ├─ mod.rs               # 书源链路：search / book_info / toc / chapter_content
+         ├─ http.rs              # 请求层：阻断式 reqwest + Cookie + 编码探测 + URL 选项
+         ├─ js.rs                # boa_engine JS 运行时 + java.* 兼容层
+         └─ rule.rs              # Legado 规则解释器（HTML/JSON/正则/模板）
 ```
 
 ## 四、数据存储位置
 
 - Windows：`%APPDATA%\com.readking.desktop\readking.db`（应用内「设置 → 数据与存储」可直接查看实际路径）
 - 数据库为 WAL 模式，首次启动自动创建全部数据表
+- 章节正文按需抓取成功后缓存到本地 `chapters` 表，二次阅读无需再次联网
 
 ## 五、开发环境要求
 
@@ -93,7 +122,13 @@ cd ReadKing
 npm install
 npm run tauri dev        # 启动开发模式（热更新）
 npm run build            # 仅做前端类型检查 + 打包
-cargo test --manifest-path src-tauri/Cargo.toml   # 运行 Rust 单元测试
+cargo test --manifest-path src-tauri/Cargo.toml --lib   # 运行 Rust 单元测试（20 passed, 2 个联网探针 ignored）
+```
+
+可选的联网冒烟测试（需要外网，结果依赖第三方书源站点可达性）：
+
+```powershell
+cargo test --manifest-path src-tauri/Cargo.toml --lib -- --ignored live_probe_662 --nocapture
 ```
 
 ## 七、发版与自动打包（GitHub Actions）
@@ -134,16 +169,17 @@ git push
 ### 3. 本地可选验证（提交前建议执行）
 
 - `npm run build`：`vue-tsc --noEmit` 无报错、Vite 打包成功
-- `cargo test --manifest-path src-tauri/Cargo.toml`：4 项单元测试全部通过
-- 本地如自行执行过 `npm run tauri build`，产物会落在 `src-tauri/target/release/`（已被 `.gitignore` 忽略，不会提交）
+- `cargo test --manifest-path src-tauri/Cargo.toml --lib`：20 项单元测试全部通过（另有 2 项联网探针默认 ignored）
+- 如需本地生成与线上一致的 release 可执行文件用于冒烟：`npm run tauri build -- --no-bundle`（会先构建前端，再以 `custom-protocol` 特性编译并内嵌页面；产物为 `src-tauri/target/release/Read King.exe`）。注意不要只跑 `cargo build --release`，那样不会启用 `custom-protocol`，运行时仍会尝试连接开发服务器而显示 `localhost 拒绝连接`。产物目录已被 `.gitignore` 忽略，不会提交。
 
 ## 八、常见问题
 
 - **`npm run tauri build` 打包最后一步提示下载超时（`timeout: global`）**：Tauri 首次打包需要从 GitHub 下载 NSIS 及插件，网络慢时可能超时。直接重试即可；如果反复超时，可手动把 `nsis-3.13.zip`、`nsis_tauri_utils.zip` 解压到 `%LOCALAPPDATA%\tauri\` 对应目录（`nsis-3.13\`、`NSIS-plugins\nsis_tauri_utils-0.6.1\`）。
 - **`cargo` 不在 PATH**：Rust 默认装在 `%USERPROFILE%\.cargo\bin`，重开终端或手动把该目录加入 PATH。
 - **换机器构建需要**：Rust（MSVC 工具链）、VS 2022 Build Tools（C++ 生成工具 + Windows SDK）、Node.js 22+、WebView2 Runtime。
+- **导入书源后搜索只有部分书源有结果**：属正常现象——第三方站点大量失效，且少数书源使用了尚未支持的 XPath / 加密 / DOM 脚本规则；可在搜索页底部展开失败列表查看具体原因。
 
 ## 九、说明
 
-- 软件不内置任何书源与书籍内容，书源由用户自行导入。
-- 项目目录下的 `..\662.json`（662 条 Legado 书源）将作为后续规则引擎与书源导入功能的回归测试集。
+- 软件不内置任何书源与书籍内容，书源与书籍内容均来自用户自行导入的书源。
+- 项目目录下的 `..\662.json`（662 条 Legado 书源，按名称+地址去重后 656 条）是书源导入与规则引擎的回归测试集。

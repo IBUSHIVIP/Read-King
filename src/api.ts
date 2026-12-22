@@ -31,6 +31,78 @@ export interface BookSummary {
   updatedAt: number;
 }
 
+export interface ImportOutcome {
+  total: number;
+  imported: number;
+  updated: number;
+  skipped: number;
+}
+
+export interface SearchBook {
+  name: string;
+  author: string;
+  bookUrl: string;
+  coverUrl: string;
+  intro: string;
+  kind: string;
+  lastChapter: string;
+  wordCount: string;
+}
+
+export interface BookInfo {
+  name: string;
+  author: string;
+  coverUrl: string;
+  intro: string;
+  kind: string;
+  latestChapter: string;
+  tocUrl: string;
+  bookUrl: string;
+}
+
+export interface TocChapter {
+  title: string;
+  url: string;
+  isVolume: boolean;
+}
+
+export interface RemoteBookDetail {
+  info: BookInfo;
+  chapters: TocChapter[];
+}
+
+export interface ChapterSummary {
+  idx: number;
+  title: string;
+  url: string;
+  isVolume: boolean;
+  cached: boolean;
+}
+
+export interface BookDetailRow {
+  id: number;
+  name: string;
+  author: string;
+  coverUrl: string;
+  intro: string;
+  kind: string;
+  bookUrl: string;
+  sourceId: number | null;
+  sourceName: string;
+  latestChapter: string;
+  readChapterIndex: number;
+  readPosition: number;
+  updatedAt: number;
+}
+
+export interface ChapterRow {
+  idx: number;
+  title: string;
+  url: string;
+  cached: boolean;
+  content: string | null;
+}
+
 /** 所有后端命令的类型化封装，页面只通过这里访问 Rust。 */
 export const api = {
   appInfo: () => invoke<AppInfo>("app_info"),
@@ -39,4 +111,41 @@ export const api = {
   getSetting: (key: string) => invoke<string | null>("get_setting", { key }),
   setSetting: (key: string, value: string) =>
     invoke<void>("set_setting", { key, value }),
+
+  // 书源管理
+  importBookSources: (text: string) =>
+    invoke<ImportOutcome>("import_book_sources", { text }),
+  setBookSourceEnabled: (id: number, enabled: boolean) =>
+    invoke<boolean>("set_book_source_enabled", { id, enabled }),
+  deleteBookSource: (id: number) => invoke<boolean>("delete_book_source", { id }),
+
+  // 书源链路：搜索 / 详情 / 加入书架
+  searchBook: (sourceId: number, keyword: string) =>
+    invoke<SearchBook[]>("search_book", { sourceId, keyword }),
+  fetchBookDetail: (sourceId: number, bookUrl: string) =>
+    invoke<RemoteBookDetail>("fetch_book_detail", { sourceId, bookUrl }),
+  addToShelf: (
+    sourceId: number,
+    bookUrl: string,
+    name?: string | null,
+    author?: string | null,
+  ) =>
+    invoke<number>("add_to_shelf", {
+      sourceId,
+      bookUrl,
+      name: name ?? null,
+      author: author ?? null,
+    }),
+  refreshBook: (bookId: number) => invoke<BookDetailRow>("refresh_book", { bookId }),
+
+  // 书架 / 目录 / 正文 / 进度
+  getBookDetail: (bookId: number) =>
+    invoke<BookDetailRow | null>("get_book_detail", { bookId }),
+  listChapters: (bookId: number) =>
+    invoke<ChapterSummary[]>("list_chapters", { bookId }),
+  getChapterContent: (bookId: number, idx: number) =>
+    invoke<ChapterRow>("get_chapter_content", { bookId, idx }),
+  updateReadProgress: (bookId: number, chapterIndex: number, position: number) =>
+    invoke<boolean>("update_read_progress", { bookId, chapterIndex, position }),
+  deleteBook: (bookId: number) => invoke<boolean>("delete_book", { bookId }),
 };

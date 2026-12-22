@@ -1,5 +1,7 @@
-use rusqlite::{Connection, Result as SqlResult, params};
+use crate::source::{BookSource, ParsedSource};
+use rusqlite::{Connection, OptionalExtension, Result as SqlResult, params};
 use serde::Serialize;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -38,6 +40,85 @@ pub struct BookSummary {
     pub latest_chapter: String,
     pub read_chapter_index: i64,
     pub updated_at: i64,
+}
+
+/// 导入书源的统计结果。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportOutcome {
+    pub total: i64,
+    pub imported: i64,
+    pub updated: i64,
+    pub skipped: i64,
+}
+
+/// 目录章节摘要。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChapterSummary {
+    pub idx: i64,
+    pub title: String,
+    pub url: String,
+    pub is_volume: bool,
+    pub cached: bool,
+}
+
+/// 书架中的书籍详情（详情页 / 阅读页用）。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BookDetailRow {
+    pub id: i64,
+    pub name: String,
+    pub author: String,
+    pub cover_url: String,
+    pub intro: String,
+    pub kind: String,
+    pub book_url: String,
+    pub source_id: Option<i64>,
+    pub source_name: String,
+    pub latest_chapter: String,
+    pub read_chapter_index: i64,
+    pub read_position: i64,
+    pub updated_at: i64,
+}
+
+/// 单章内容（含缓存）。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChapterRow {
+    pub idx: i64,
+    pub title: String,
+    pub url: String,
+    pub cached: bool,
+    pub content: Option<String>,
+}
+
+/// 新增/更新目录时传入的一章。
+#[derive(Debug, Clone)]
+pub struct NewChapter {
+    pub idx: i64,
+    pub title: String,
+    pub url: String,
+    pub is_volume: bool,
+}
+
+/// 保存书籍基本信息所需字段。
+#[derive(Debug, Clone, Default)]
+pub struct BookMeta {
+    pub name: String,
+    pub author: String,
+    pub cover_url: String,
+    pub intro: String,
+    pub kind: String,
+    pub book_url: String,
+    pub latest_chapter: String,
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
 }
 
 const SCHEMA_V1: &str = r#"
@@ -232,6 +313,325 @@ impl Db {
             })
         })?;
         rows.collect()
+    }
+
+    // ------------------------------------------------------------------
+    // 书源：导入 / 启停 / 删除 / 读取
+    // ------------------------------------------------------------------
+
+    /// 导入一批已解析的 Legado 书源。按 `url` 去重：已存在则更新内容并保留启停状态，
+    /// 不存在则新增。返回新增 / 更新 / 跳过数量。
+    pub fn import_book_sources(
+        &self,
+        parsed: &[ParsedSource],
+        invalid: usize,
+    ) -> SqlResult<ImportOutcome> {
+        let mut conn = self.conn.lock().expect("db mutex poisoned");
+        let tx = conn.transaction()?;
+        let now = now_ms();
+        let mut imported = 0i64;
+        let mut updated = 0i64;
+        for item in parsed {
+            let s = &item.source;
+            let name = s.name();
+            let url = s.url();
+            let group = s.group();
+            let source_type = s.source_type();
+            let enabled = if s.is_enabled() { 1i64 } else { 0i64 };
+            let existing: Option<i64> = tx
+                .query_row(
+                    "SELECT id FROM book_sources WHERE url = ?1",
+                    params![url],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            match existing {
+                Some(id) => {
+                    tx.execute(
+                        "UPDATE book_sources
+                         SET name = ?2, group_name = ?3, source_type = ?4, raw_json = ?5, updated_at = ?6
+                         WHERE id = ?1",
+                        params![id, name, group, source_type, item.raw, now],
+                    )?;
+                    updated += 1;
+                }
+                None => {
+                    tx.execute(
+                        "INSERT INTO book_sources
+                            (name, url, group_name, source_type, enabled, raw_json, created_at, updated_at)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)",
+                        params![name, url, group, source_type, enabled, item.raw, now],
+                    )?;
+                    imported += 1;
+                }
+            }
+        }
+        tx.commit()?;
+        Ok(ImportOutcome {
+            total: parsed.len() as i64 + invalid as i64,
+            imported,
+            updated,
+            skipped: invalid as i64,
+        })
+    }
+
+    pub fn get_book_source(&self, id: i64) -> SqlResult<Option<BookSource>> {
+        let conn = self.conn.lock().expect("db mutex poisoned");
+        let raw: Option<String> = conn
+            .query_row(
+                "SELECT raw_json FROM book_sources WHERE id = ?1",
+                params![id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(raw.and_then(|r| BookSource::from_raw(&r).ok()))
+    }
+
+    pub fn set_book_source_enabled(&self, id: i64, enabled: bool) -> SqlResult<bool> {
+        let conn = self.conn.lock().expect("db mutex poisoned");
+        let rows = conn.execute(
+            "UPDATE book_sources SET enabled = ?2, updated_at = ?3 WHERE id = ?1",
+            params![id, if enabled { 1i64 } else { 0i64 }, now_ms()],
+        )?;
+        Ok(rows > 0)
+    }
+
+    pub fn delete_book_source(&self, id: i64) -> SqlResult<bool> {
+        let conn = self.conn.lock().expect("db mutex poisoned");
+        let rows = conn.execute("DELETE FROM book_sources WHERE id = ?1", params![id])?;
+        Ok(rows > 0)
+    }
+
+    pub fn list_enabled_book_sources(&self) -> SqlResult<Vec<BookSourceSummary>> {
+        let conn = self.conn.lock().expect("db mutex poisoned");
+        let mut stmt = conn.prepare(
+            "SELECT id, name, url, group_name, source_type, enabled, updated_at
+             FROM book_sources WHERE enabled = 1 ORDER BY id ASC",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            let enabled: i64 = row.get(5)?;
+            Ok(BookSourceSummary {
+                id: row.get(0)?,
+                name: row.get(1)?,
+                url: row.get(2)?,
+                group_name: row.get(3)?,
+                source_type: row.get(4)?,
+                enabled: enabled != 0,
+                updated_at: row.get(6)?,
+            })
+        })?;
+        rows.collect()
+    }
+
+    // ------------------------------------------------------------------
+    // 书籍 / 目录 / 章节缓存 / 阅读进度
+    // ------------------------------------------------------------------
+
+    /// 新增或更新一本网络书，并写入目录。已存在的同书源同地址的书籍会保留阅读进度，
+    /// 章节内容缓存按章节 url 保留。
+    pub fn save_book(
+        &self,
+        source_id: i64,
+        meta: &BookMeta,
+        chapters: &[NewChapter],
+    ) -> SqlResult<i64> {
+        let mut conn = self.conn.lock().expect("db mutex poisoned");
+        let tx = conn.transaction()?;
+        let now = now_ms();
+        let existing: Option<i64> = tx
+            .query_row(
+                "SELECT id FROM books WHERE source_id = ?1 AND book_url = ?2",
+                params![source_id, meta.book_url],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let book_id = match existing {
+            Some(id) => {
+                tx.execute(
+                    "UPDATE books SET name = ?2, author = ?3, cover_url = ?4, intro = ?5, kind = ?6,
+                            latest_chapter = CASE WHEN ?7 <> '' THEN ?7 ELSE latest_chapter END,
+                            updated_at = ?8
+                     WHERE id = ?1",
+                    params![
+                        id,
+                        meta.name,
+                        meta.author,
+                        meta.cover_url,
+                        meta.intro,
+                        meta.kind,
+                        meta.latest_chapter,
+                        now
+                    ],
+                )?;
+                id
+            }
+            None => {
+                tx.execute(
+                    "INSERT INTO books (name, author, cover_url, intro, kind, book_url, source_id,
+                                        book_type, local_path, group_name, latest_chapter, read_chapter_index,
+                                        read_position, is_top, created_at, updated_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 0, '', '', ?8, 0, 0, 0, ?9, ?9)",
+                    params![
+                        meta.name,
+                        meta.author,
+                        meta.cover_url,
+                        meta.intro,
+                        meta.kind,
+                        meta.book_url,
+                        source_id,
+                        meta.latest_chapter,
+                        now
+                    ],
+                )?;
+                tx.last_insert_rowid()
+            }
+        };
+
+        if !chapters.is_empty() {
+            let mut cached: HashMap<String, String> = HashMap::new();
+            {
+                let mut stmt = tx.prepare(
+                    "SELECT url, content FROM chapters
+                     WHERE book_id = ?1 AND cached = 1 AND content IS NOT NULL",
+                )?;
+                let rows = stmt.query_map(params![book_id], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                })?;
+                for row in rows {
+                    let (url, content) = row?;
+                    cached.insert(url, content);
+                }
+            }
+            tx.execute("DELETE FROM chapters WHERE book_id = ?1", params![book_id])?;
+            {
+                let mut stmt = tx.prepare(
+                    "INSERT INTO chapters (book_id, idx, title, url, is_volume, cached, content, updated_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                )?;
+                for ch in chapters {
+                    let content = cached.remove(&ch.url);
+                    let is_cached = if content.is_some() { 1i64 } else { 0i64 };
+                    stmt.execute(params![
+                        book_id,
+                        ch.idx,
+                        ch.title,
+                        ch.url,
+                        if ch.is_volume { 1i64 } else { 0i64 },
+                        is_cached,
+                        content,
+                        now
+                    ])?;
+                }
+            }
+            // 书的最新章节如果没填，用目录最后一章补上
+            if meta.latest_chapter.is_empty() {
+                if let Some(last) = chapters.last() {
+                    tx.execute(
+                        "UPDATE books SET latest_chapter = ?2 WHERE id = ?1 AND latest_chapter = ''",
+                        params![book_id, last.title],
+                    )?;
+                }
+            }
+        }
+        tx.commit()?;
+        Ok(book_id)
+    }
+
+    pub fn get_book_detail(&self, book_id: i64) -> SqlResult<Option<BookDetailRow>> {
+        let conn = self.conn.lock().expect("db mutex poisoned");
+        conn.query_row(
+            "SELECT b.id, b.name, b.author, b.cover_url, b.intro, b.kind, b.book_url,
+                    b.source_id, COALESCE(s.name, ''), b.latest_chapter,
+                    b.read_chapter_index, b.read_position, b.updated_at
+             FROM books b LEFT JOIN book_sources s ON s.id = b.source_id
+             WHERE b.id = ?1",
+            params![book_id],
+            |row| {
+                Ok(BookDetailRow {
+                    id: row.get(0)?,
+                    name: row.get(1)?,
+                    author: row.get(2)?,
+                    cover_url: row.get(3)?,
+                    intro: row.get(4)?,
+                    kind: row.get(5)?,
+                    book_url: row.get(6)?,
+                    source_id: row.get(7)?,
+                    source_name: row.get(8)?,
+                    latest_chapter: row.get(9)?,
+                    read_chapter_index: row.get(10)?,
+                    read_position: row.get(11)?,
+                    updated_at: row.get(12)?,
+                })
+            },
+        )
+        .optional()
+    }
+
+    pub fn list_chapters(&self, book_id: i64) -> SqlResult<Vec<ChapterSummary>> {
+        let conn = self.conn.lock().expect("db mutex poisoned");
+        let mut stmt = conn.prepare(
+            "SELECT idx, title, url, is_volume, cached FROM chapters
+             WHERE book_id = ?1 ORDER BY idx ASC",
+        )?;
+        let rows = stmt.query_map(params![book_id], |row| {
+            Ok(ChapterSummary {
+                idx: row.get(0)?,
+                title: row.get(1)?,
+                url: row.get(2)?,
+                is_volume: row.get::<_, i64>(3)? != 0,
+                cached: row.get::<_, i64>(4)? != 0,
+            })
+        })?;
+        rows.collect()
+    }
+
+    pub fn get_chapter(&self, book_id: i64, idx: i64) -> SqlResult<Option<ChapterRow>> {
+        let conn = self.conn.lock().expect("db mutex poisoned");
+        conn.query_row(
+            "SELECT idx, title, url, cached, content FROM chapters
+             WHERE book_id = ?1 AND idx = ?2",
+            params![book_id, idx],
+            |row| {
+                Ok(ChapterRow {
+                    idx: row.get(0)?,
+                    title: row.get(1)?,
+                    url: row.get(2)?,
+                    cached: row.get::<_, i64>(3)? != 0,
+                    content: row.get(4)?,
+                })
+            },
+        )
+        .optional()
+    }
+
+    pub fn save_chapter_content(&self, book_id: i64, idx: i64, content: &str) -> SqlResult<bool> {
+        let conn = self.conn.lock().expect("db mutex poisoned");
+        let rows = conn.execute(
+            "UPDATE chapters SET content = ?3, cached = 1, updated_at = ?4
+             WHERE book_id = ?1 AND idx = ?2",
+            params![book_id, idx, content, now_ms()],
+        )?;
+        Ok(rows > 0)
+    }
+
+    pub fn update_read_progress(
+        &self,
+        book_id: i64,
+        chapter_idx: i64,
+        position: i64,
+    ) -> SqlResult<bool> {
+        let conn = self.conn.lock().expect("db mutex poisoned");
+        let rows = conn.execute(
+            "UPDATE books SET read_chapter_index = ?2, read_position = ?3, updated_at = ?4 WHERE id = ?1",
+            params![book_id, chapter_idx, position, now_ms()],
+        )?;
+        Ok(rows > 0)
+    }
+
+    pub fn delete_book(&self, book_id: i64) -> SqlResult<bool> {
+        let conn = self.conn.lock().expect("db mutex poisoned");
+        let rows = conn.execute("DELETE FROM books WHERE id = ?1", params![book_id])?;
+        Ok(rows > 0)
     }
 
     pub fn list_books(&self) -> SqlResult<Vec<BookSummary>> {

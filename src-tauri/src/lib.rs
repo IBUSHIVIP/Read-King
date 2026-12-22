@@ -1,5 +1,7 @@
 mod commands;
 mod db;
+mod engine;
+mod source;
 
 use commands::AppState;
 use db::Db;
@@ -24,6 +26,18 @@ pub fn run() {
             commands::list_books,
             commands::get_setting,
             commands::set_setting,
+            commands::import_book_sources,
+            commands::set_book_source_enabled,
+            commands::delete_book_source,
+            commands::search_book,
+            commands::fetch_book_detail,
+            commands::add_to_shelf,
+            commands::refresh_book,
+            commands::get_book_detail,
+            commands::list_chapters,
+            commands::get_chapter_content,
+            commands::update_read_progress,
+            commands::delete_book,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
