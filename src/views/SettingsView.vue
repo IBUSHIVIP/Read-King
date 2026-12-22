@@ -13,12 +13,12 @@ type Status = "done" | "next" | "deferred" | "todo";
 const roadmap: { name: string; status: Status; note: string }[] = [
   { name: "工程骨架与数据层（SQLite）", status: "done", note: "已完成" },
   { name: "界面框架：书架 / 搜索 / 发现 / 书源 / 设置", status: "done", note: "已完成" },
-  { name: "Legado 书源规则引擎（HTML / JSON / JS / 正则）", status: "done", note: "已完成" },
+  { name: "Legado 书源规则引擎（HTML / XPath / JSON / JS / 正则）", status: "done", note: "已完成" },
   { name: "书源导入与管理（662.json 导入即可用）", status: "done", note: "已完成" },
   { name: "多书源并发搜索 / 书籍详情 / 目录 / 正文", status: "done", note: "已完成" },
   { name: "阅读器与书架（排版、字号、目录、阅读进度）", status: "done", note: "已完成" },
   { name: "发现页探索 / 书源编辑与分步调试", status: "todo", note: "待开发" },
-  { name: "兼容性增强：XPath 规则、加密正文、JS DOM 桥接", status: "todo", note: "待开发" },
+  { name: "兼容性增强：加密正文、JS DOM 桥接、XPath 高级语法", status: "todo", note: "待开发" },
   { name: "本地书 TXT / EPUB", status: "todo", note: "待开发" },
   { name: "替换净化 / 缓存 / 备份同步 / RSS", status: "todo", note: "待开发" },
 ];

@@ -2,9 +2,16 @@
   --bg: #f4efe6;
   --bg-elev: #fbf8f2;
   --bg-elev-2: #f0e9dc;
-  --bg-side: #2b2521;
-  --side-text: #e9dfd2;
-  --side-text-dim: #a2968a;
+  --bg-side: #eae1d2;
+  --side-border: #dcd0be;
+  --side-text: #3d3128;
+  --side-text-dim: #857463;
+  --side-hover: rgba(90, 60, 30, 0.07);
+  --side-active-bg: rgba(176, 94, 42, 0.14);
+  --side-active-text: #8a4419;
+  --side-accent: #b05e2a;
+  --side-dot: #3f8f5f;
+  --brand-mark-bg: #ddd0bc;
   --text: #2a241f;
   --text-2: #6f645a;
   --text-3: #97897b;
@@ -26,8 +33,15 @@
   --bg-elev: #24201c;
   --bg-elev-2: #2d2823;
   --bg-side: #14110e;
+  --side-border: #2a241f;
   --side-text: #e6dccf;
   --side-text-dim: #8f8375;
+  --side-hover: rgba(255, 255, 255, 0.055);
+  --side-active-bg: rgba(217, 138, 82, 0.22);
+  --side-active-text: #ffffff;
+  --side-accent: #d98a52;
+  --side-dot: #6fbf8f;
+  --brand-mark-bg: #3a322c;
   --text: #ece4d9;
   --text-2: #a99d8f;
   --text-3: #7d7266;
@@ -80,6 +94,8 @@ body {
   flex-shrink: 0;
   background: var(--bg-side);
   color: var(--side-text);
+  border-right: 1px solid var(--side-border);
+  transition: background 0.2s ease, color 0.2s ease, border-color 0.2s ease;
   display: flex;
   flex-direction: column;
   padding: 22px 14px 16px;
@@ -96,7 +112,7 @@ body {
   width: 40px;
   height: 40px;
   border-radius: 11px;
-  background: #3a322c;
+  background: var(--brand-mark-bg);
   display: grid;
   place-items: center;
 }
@@ -135,12 +151,13 @@ body {
 
 .nav-item:hover {
   color: var(--side-text);
-  background: rgba(255, 255, 255, 0.055);
+  background: var(--side-hover);
 }
 
 .nav-item.is-active {
-  color: #fff;
-  background: rgba(217, 138, 82, 0.22);
+  color: var(--side-active-text);
+  background: var(--side-active-bg);
+  font-weight: 600;
 }
 
 .nav-item.is-active::before {
@@ -151,7 +168,7 @@ body {
   bottom: 10px;
   width: 3px;
   border-radius: 3px;
-  background: #d98a52;
+  background: var(--side-accent);
 }
 
 .sidebar-foot {
@@ -168,7 +185,7 @@ body {
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: #6fbf8f;
+  background: var(--side-dot);
 }
 
 /* ---------- 内容区 ---------- */
@@ -486,7 +503,20 @@ body {
 .modal-foot {
   display: flex;
   justify-content: flex-end;
+  gap: 10px;
   margin-top: 18px;
+}
+
+.btn-danger {
+  background: #c0392b;
+  border-color: #c0392b;
+  color: #fff;
+}
+
+.btn-danger:hover {
+  background: #a93226;
+  border-color: #a93226;
+  color: #fff;
 }
 
 /* ---------- 通用小布局 ---------- */

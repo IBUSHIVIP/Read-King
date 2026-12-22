@@ -42,6 +42,7 @@
 
 - 规则前缀：默认 HTML（Jsoup 风格，如 `tag.a@href`、`class.xxx@text`、`id.list@css:li@tag:a`）、`@json:`、`@css:`；规则前导 `+`、前导 `@`
 - 选择器语法：`.n` 索引（含负数）、`!n` 排除、`:eq(n)` / `:lt(n)` / `:gt(n)`、属性选择器、`@attr` / `@text` / `@textNodes` / `@ownText` / `@html` / `@all` / `@outerHtml`
+- XPath 子集：`@xpath:` / `//` / `/` / `///`（容错）、`*` 与标签、`[@attr="v"]` / `[@attr!="v"]` / `[contains(@attr,"v")]` / `[text()="v"]` / `[n]` / `[last()]` / `[tag]`、`following-sibling::` / `preceding-sibling::` / `child::` / `descendant::` / `self::` / `parent::`，结尾 `/text()` / `//text()` / `/@attr` / `/html()` / `/allText()` / `@html` 后缀
 - JSONPath 子集：`$.a.b`、`$..key`、`[*]`、索引、并集、切片、过滤 `[?(@.a==1)]`
 - JS：`@js:`、`<js>…</js>`、`{{表达式}}` 模板；`java.*` 常用 API：`ajax` / `connect` / `getString` / `get` / `put` / `base64Decode` / `base64Encode` / `md5Encode` / `md5Encode16` / `urlEncode` / `timeFormat` / `log` / `htmlFormat` / `getStringList`
 - 规则组合：`&&`（换行拼接）、`||`（首个非空）、`%%`（交错）、`@@`（先替换后解析）、`##正则##替换`（含仅删除写法）、`{{key}}` / `{{page}}` 搜索地址模板
@@ -50,7 +51,7 @@
 
 **暂未支持**（如果书源能搜索但详情 / 目录 / 正文失败，通常就是命中了以下限制）：
 
-- **XPath 规则**（`@xpath:` / `//div/...`，662 条中约 58 条使用）
+- **XPath 高级语法**：仅支持常用子集（见上方列表），`following::` / `ancestor::`、`position()`、复杂布尔表达式（`and` / `or`）等未覆盖
 - **JS DOM 级脚本**：`java.getElements` / `setContent`、`org.jsoup.*`、`Packages.*`、`android.*` 原生桥（少量书源，如轻菠萝包的目录依赖此类脚本）
 - **加密正文**：`createSymmetricCrypto`（DESede/AES）、`aesBase64DecodeToString`
 - **登录类书源**：`loginUrl` 未接入
@@ -177,7 +178,7 @@ git push
 - **`npm run tauri build` 打包最后一步提示下载超时（`timeout: global`）**：Tauri 首次打包需要从 GitHub 下载 NSIS 及插件，网络慢时可能超时。直接重试即可；如果反复超时，可手动把 `nsis-3.13.zip`、`nsis_tauri_utils.zip` 解压到 `%LOCALAPPDATA%\tauri\` 对应目录（`nsis-3.13\`、`NSIS-plugins\nsis_tauri_utils-0.6.1\`）。
 - **`cargo` 不在 PATH**：Rust 默认装在 `%USERPROFILE%\.cargo\bin`，重开终端或手动把该目录加入 PATH。
 - **换机器构建需要**：Rust（MSVC 工具链）、VS 2022 Build Tools（C++ 生成工具 + Windows SDK）、Node.js 22+、WebView2 Runtime。
-- **导入书源后搜索只有部分书源有结果**：属正常现象——第三方站点大量失效，且少数书源使用了尚未支持的 XPath / 加密 / DOM 脚本规则；可在搜索页底部展开失败列表查看具体原因。
+- **导入书源后搜索只有部分书源有结果**：属正常现象——第三方站点大量失效，且少数书源使用了尚未支持的加密 / DOM 脚本等规则；可在搜索页底部展开失败列表查看具体原因。
 
 ## 九、说明
 

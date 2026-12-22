@@ -119,8 +119,8 @@ pub fn eval_items(rule: &str, content: &Content) -> Result<Vec<Content>, String>
     if core.is_empty() {
         return Ok(Vec::new());
     }
-    if rule.starts_with("@xpath:") || rule.starts_with("//") {
-        return Err("暂不支持 XPath 规则".to_string());
+    if is_xpath_rule(core) {
+        return Ok(xpath_items(core, content));
     }
     if let Some(path) = core.strip_prefix("@json:") {
         return json_items(path, content);
@@ -160,7 +160,16 @@ pub fn select_content(rule: &str, content: &Content) -> Option<Content> {
     if rule.is_empty() {
         return None;
     }
-    if rule.starts_with("@xpath:") || rule.starts_with("//") {
+    if is_xpath_rule(rule) {
+        if let Content::Html(html, root, url) = content {
+            let items = eval_xpath_items(rule, html, *root);
+            if let Some(XItem::Node(id)) = items
+                .into_iter()
+                .find(|it| matches!(it, XItem::Node(_)))
+            {
+                return Some(Content::Html(html.clone(), Some(id), url.clone()));
+            }
+        }
         return None;
     }
     if find_js_marker(rule).is_some()
@@ -353,7 +362,11 @@ fn eval_template_expr(expr: &str, content: &Content) -> String {
     if t.is_empty() {
         return String::new();
     }
-    if t.starts_with('$') || t.starts_with("@json:") || t.starts_with("@css:") {
+    if t.starts_with('$')
+        || t.starts_with("@json:")
+        || t.starts_with("@css:")
+        || is_xpath_rule(t)
+    {
         return eval_rule(t, content).unwrap_or_default();
     }
     match js::eval_expr(t, content) {
@@ -467,8 +480,8 @@ fn eval_atom(rule: &str, content: &Content) -> Result<String, String> {
     if rule.is_empty() {
         return Ok(String::new());
     }
-    if rule.starts_with("@xpath:") || rule.starts_with("//") {
-        return Err("暂不支持 XPath 规则".to_string());
+    if is_xpath_rule(rule) {
+        return Ok(eval_xpath_string(rule, content));
     }
     if let Some(path) = rule.strip_prefix("@json:") {
         return Ok(json_string_from_content(path, content));
@@ -520,6 +533,721 @@ fn json_string_from_content(path: &str, content: &Content) -> String {
             Ok(v) => join_json_values(&select_json(path, &v)),
             Err(_) => String::new(),
         },
+    }
+}
+
+// ---------------------------------------------------------------------------
+// XPath 子集（直接运行在 scraper 的 HTML 树上，兼容 Legado 书源里的常见写法）
+// 支持：//、/、following-sibling::、preceding-sibling::、child::、descendant::、
+// self::、parent::、*、tag、[@attr="v"]、[@attr!="v"]、[contains(@attr,"v")]、
+// [text()="v"]、[n]、[last()]、[tag]；结尾 text() / @attr / html() / allText()
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone)]
+enum XItem {
+    Node(NodeId),
+    Str(String),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum XPathStepAxis {
+    Child,
+    Descendant,
+}
+
+fn is_xpath_rule(rule: &str) -> bool {
+    let r = rule.trim_start();
+    r.starts_with("@xpath:") || r.starts_with("//") || r.starts_with("///") || r.starts_with(".//")
+}
+
+fn xpath_normalize(raw: &str) -> (String, Option<String>) {
+    let mut s = raw.trim();
+    if let Some(rest) = s.strip_prefix("@xpath:") {
+        s = rest.trim();
+    }
+    while s.starts_with("///") {
+        s = &s[1..];
+    }
+    s = s.trim();
+    if let Some((path, attr)) = split_xpath_trailing_attr(s) {
+        return (path.trim().to_string(), Some(attr));
+    }
+    (s.to_string(), None)
+}
+
+/// 处理 Legado 里的 `//*[@id="content"]@html` 这类结尾属性后缀（`@` 前不是 `/` 且不在括号内）。
+fn split_xpath_trailing_attr(s: &str) -> Option<(String, String)> {
+    let bytes = s.as_bytes();
+    let mut quote: Option<u8> = None;
+    let mut depth = 0i32;
+    let mut last_at: Option<usize> = None;
+    for (i, &b) in bytes.iter().enumerate() {
+        if let Some(q) = quote {
+            if b == q {
+                quote = None;
+            }
+            continue;
+        }
+        match b {
+            b'"' | b'\'' => quote = Some(b),
+            b'[' => depth += 1,
+            b']' => depth -= 1,
+            b'@' if depth == 0 => {
+                let prev = s[..i].trim_end().as_bytes().last().copied();
+                if prev != Some(b'/') {
+                    last_at = Some(i);
+                }
+            }
+            _ => {}
+        }
+    }
+    let pos = last_at?;
+    let attr = s[pos + 1..].trim();
+    if attr.is_empty()
+        || !attr
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return None;
+    }
+    let path = s[..pos].trim();
+    if path.is_empty() {
+        return None;
+    }
+    Some((path.to_string(), attr.to_string()))
+}
+
+fn split_xpath_steps(expr: &str) -> Vec<(XPathStepAxis, String)> {
+    let s = expr.trim();
+    let mut steps: Vec<(XPathStepAxis, String)> = Vec::new();
+    let bytes = s.as_bytes();
+    let (mut axis, mut i) = if s.starts_with(".//") {
+        (XPathStepAxis::Descendant, 3usize)
+    } else if s.starts_with("//") {
+        (XPathStepAxis::Descendant, 2usize)
+    } else if s.starts_with('/') {
+        (XPathStepAxis::Child, 1usize)
+    } else {
+        (XPathStepAxis::Child, 0usize)
+    };
+    let mut start = i;
+    let mut quote: Option<u8> = None;
+    let mut depth = 0i32;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if let Some(q) = quote {
+            if b == q {
+                quote = None;
+            }
+            i += 1;
+            continue;
+        }
+        match b {
+            b'"' | b'\'' => quote = Some(b),
+            b'[' => depth += 1,
+            b']' => depth -= 1,
+            b'/' if depth == 0 => {
+                let step = s[start..i].trim();
+                if !step.is_empty() {
+                    steps.push((axis, step.to_string()));
+                }
+                let mut next_axis = XPathStepAxis::Child;
+                i += 1;
+                if i < bytes.len() && bytes[i] == b'/' {
+                    next_axis = XPathStepAxis::Descendant;
+                    i += 1;
+                }
+                axis = next_axis;
+                start = i;
+                continue;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    let tail = s[start..].trim();
+    if !tail.is_empty() {
+        steps.push((axis, tail.to_string()));
+    }
+    steps
+}
+
+fn xpath_is_element(html: &Html, id: NodeId) -> bool {
+    matches!(
+        html.tree.get(id).map(|n| n.value()),
+        Some(Node::Element(_))
+    )
+}
+
+fn xpath_child_elements(html: &Html, id: NodeId) -> Vec<NodeId> {
+    let Some(node) = html.tree.get(id) else {
+        return Vec::new();
+    };
+    node.children()
+        .filter(|c| matches!(c.value(), Node::Element(_)))
+        .map(|c| c.id())
+        .collect()
+}
+
+/// 自身（如果本身是元素）+ 全部后代元素（文档顺序）。
+fn xpath_descendant_elements(html: &Html, id: NodeId) -> Vec<NodeId> {
+    let Some(node) = html.tree.get(id) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    if matches!(node.value(), Node::Element(_)) {
+        out.push(id);
+    }
+    for d in node.descendants() {
+        if d.id() == id {
+            continue;
+        }
+        if matches!(d.value(), Node::Element(_)) {
+            out.push(d.id());
+        }
+    }
+    out
+}
+
+fn xpath_following_siblings(html: &Html, id: NodeId) -> Vec<NodeId> {
+    let Some(node) = html.tree.get(id) else {
+        return Vec::new();
+    };
+    node.next_siblings()
+        .filter(|s| matches!(s.value(), Node::Element(_)))
+        .map(|s| s.id())
+        .collect()
+}
+
+fn xpath_preceding_siblings(html: &Html, id: NodeId) -> Vec<NodeId> {
+    let Some(node) = html.tree.get(id) else {
+        return Vec::new();
+    };
+    let mut out: Vec<NodeId> = node
+        .prev_siblings()
+        .filter(|s| matches!(s.value(), Node::Element(_)))
+        .map(|s| s.id())
+        .collect();
+    out.reverse();
+    out
+}
+
+fn xpath_parent_element(html: &Html, id: NodeId) -> Option<NodeId> {
+    let node = html.tree.get(id)?;
+    let parent = node.parent()?;
+    if matches!(parent.value(), Node::Element(_)) {
+        Some(parent.id())
+    } else {
+        None
+    }
+}
+
+fn xpath_text_nodes_child(html: &Html, id: NodeId) -> Vec<String> {
+    let Some(node) = html.tree.get(id) else {
+        return Vec::new();
+    };
+    node.children()
+        .filter_map(|c| match c.value() {
+            Node::Text(t) => Some(t.text.to_string()),
+            _ => None,
+        })
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
+fn xpath_text_nodes_desc(html: &Html, id: NodeId) -> Vec<String> {
+    let Some(node) = html.tree.get(id) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for d in node.descendants() {
+        if let Node::Text(t) = d.value() {
+            let s = t.text.trim();
+            if !s.is_empty() {
+                out.push(s.to_string());
+            }
+        }
+    }
+    out
+}
+
+fn xpath_all_text(html: &Html, id: NodeId) -> String {
+    let Some(node) = html.tree.get(id) else {
+        return String::new();
+    };
+    let mut out = String::new();
+    for d in node.descendants() {
+        if let Node::Text(t) = d.value() {
+            out.push_str(&t.text);
+        }
+    }
+    out
+}
+
+fn xpath_attr_value(el: &ElementRef<'_>, attr: &str) -> String {
+    let a = attr.trim();
+    match a.to_ascii_lowercase().as_str() {
+        "html" => el.inner_html(),
+        "outerhtml" | "all" => el.html(),
+        "text" | "alltext" => el.text().collect::<String>(),
+        _ => el.attr(a).unwrap_or("").to_string(),
+    }
+}
+
+fn parse_xpath_step(step: &str) -> (String, Vec<String>) {
+    let chars: Vec<char> = step.chars().collect();
+    let mut i = 0usize;
+    let mut base = String::new();
+    while i < chars.len() && chars[i] != '[' {
+        base.push(chars[i]);
+        i += 1;
+    }
+    let mut preds = Vec::new();
+    while i < chars.len() {
+        if chars[i] == '[' {
+            let start = i + 1;
+            let mut j = start;
+            let mut quote: Option<char> = None;
+            let mut depth = 1i32;
+            while j < chars.len() {
+                let ch = chars[j];
+                if let Some(q) = quote {
+                    if ch == q {
+                        quote = None;
+                    }
+                } else if ch == '"' || ch == '\'' {
+                    quote = Some(ch);
+                } else if ch == '[' {
+                    depth += 1;
+                } else if ch == ']' {
+                    depth -= 1;
+                    if depth == 0 {
+                        break;
+                    }
+                }
+                j += 1;
+            }
+            let end = j.min(chars.len());
+            preds.push(chars[start..end].iter().collect());
+            i = if j < chars.len() { j + 1 } else { j };
+        } else {
+            i += 1;
+        }
+    }
+    (base.trim().to_string(), preds)
+}
+
+fn xpath_unquote(s: &str) -> String {
+    let t = s.trim();
+    if t.len() >= 2 {
+        let b = t.as_bytes();
+        if (b[0] == b'"' && b[t.len() - 1] == b'"')
+            || (b[0] == b'\'' && b[t.len() - 1] == b'\'')
+        {
+            return t[1..t.len() - 1].to_string();
+        }
+    }
+    t.to_string()
+}
+
+fn xpath_split_args(inner: &str) -> Option<(&str, &str)> {
+    let bytes = inner.as_bytes();
+    let mut quote: Option<u8> = None;
+    for (i, &b) in bytes.iter().enumerate() {
+        if let Some(q) = quote {
+            if b == q {
+                quote = None;
+            }
+            continue;
+        }
+        match b {
+            b'"' | b'\'' => quote = Some(b),
+            b',' => return Some((inner[..i].trim(), inner[i + 1..].trim())),
+            _ => {}
+        }
+    }
+    None
+}
+
+fn xpath_predicate_matches(html: &Html, id: NodeId, pred: &str) -> bool {
+    let Some(el) = html.tree.get(id).and_then(ElementRef::wrap) else {
+        return false;
+    };
+    let p = pred.trim();
+    if p.is_empty() {
+        return false;
+    }
+    // contains(lhs, "needle")
+    if let Some(inner) = p.strip_prefix("contains(").and_then(|s| s.strip_suffix(')')) {
+        if let Some((lhs, rhs)) = xpath_split_args(inner) {
+            let needle = xpath_unquote(rhs);
+            let lhs = lhs.trim();
+            if let Some(attr) = lhs.strip_prefix('@') {
+                return el
+                    .attr(attr.trim())
+                    .map(|v| v.contains(&needle))
+                    .unwrap_or(false);
+            }
+            if lhs == "text()" {
+                return xpath_text_nodes_child(html, id)
+                    .iter()
+                    .any(|t| t.contains(&needle));
+            }
+            if lhs == "." {
+                return xpath_all_text(html, id).contains(&needle);
+            }
+            return false;
+        }
+        return false;
+    }
+    // text() = "value"
+    if let Some(rest) = p.strip_prefix("text()") {
+        let rest = rest.trim_start();
+        if let Some(rhs) = rest.strip_prefix('=') {
+            let want = xpath_unquote(rhs);
+            let direct = xpath_text_nodes_child(html, id).join(" ");
+            let all = xpath_all_text(html, id);
+            return clean_inline(&direct) == want || clean_inline(&all) == want;
+        }
+        return false;
+    }
+    // @attr / @attr="v" / @attr!="v"
+    if let Some(rest) = p.strip_prefix('@') {
+        let rest = rest.trim();
+        let bytes = rest.as_bytes();
+        let mut quote: Option<u8> = None;
+        let mut eq_pos: Option<usize> = None;
+        for (i, &b) in bytes.iter().enumerate() {
+            if let Some(q) = quote {
+                if b == q {
+                    quote = None;
+                }
+                continue;
+            }
+            match b {
+                b'"' | b'\'' => quote = Some(b),
+                b'=' => {
+                    eq_pos = Some(i);
+                    break;
+                }
+                _ => {}
+            }
+        }
+        match eq_pos {
+            Some(pos) => {
+                let (name, negate) = if pos > 0 && bytes[pos - 1] == b'!' {
+                    (rest[..pos - 1].trim(), true)
+                } else {
+                    (rest[..pos].trim(), false)
+                };
+                let want = xpath_unquote(&rest[pos + 1..]);
+                let val = el.attr(name).unwrap_or("");
+                if negate {
+                    return val != want;
+                }
+                return val == want;
+            }
+            None => {
+                return el.attr(rest).is_some();
+            }
+        }
+    }
+    // [tag] 或 [*]：是否存在该子元素
+    if !p.contains('(')
+        && !p.contains('=')
+        && p.chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '*')
+    {
+        let tag = p.to_ascii_lowercase();
+        let Some(node) = html.tree.get(id) else {
+            return false;
+        };
+        return node.children().any(|c| match c.value() {
+            Node::Element(e) => tag == "*" || e.name().eq_ignore_ascii_case(&tag),
+            _ => false,
+        });
+    }
+    false
+}
+
+fn xpath_select_step(
+    html: &Html,
+    ctx: NodeId,
+    step: &str,
+    axis: XPathStepAxis,
+) -> Vec<NodeId> {
+    let (explicit, rest) = match step.split_once("::") {
+        Some((a, r)) if !a.contains('[') => (Some(a.trim().to_ascii_lowercase()), r.trim()),
+        _ => (None, step),
+    };
+    let (base, preds) = parse_xpath_step(rest);
+    let base = base.trim();
+    if base.is_empty() {
+        return Vec::new();
+    }
+    let tag = if base == "*" {
+        None
+    } else {
+        Some(base.to_ascii_lowercase())
+    };
+    let mut list: Vec<NodeId> = match explicit.as_deref() {
+        Some("following-sibling") => xpath_following_siblings(html, ctx),
+        Some("preceding-sibling") => xpath_preceding_siblings(html, ctx),
+        Some("child") => xpath_child_elements(html, ctx),
+        Some("descendant") | Some("descendant-or-self") => xpath_descendant_elements(html, ctx),
+        Some("self") => {
+            if xpath_is_element(html, ctx) {
+                vec![ctx]
+            } else {
+                Vec::new()
+            }
+        }
+        Some("parent") => xpath_parent_element(html, ctx).into_iter().collect(),
+        _ => match axis {
+            XPathStepAxis::Child => xpath_child_elements(html, ctx),
+            XPathStepAxis::Descendant => xpath_descendant_elements(html, ctx),
+        },
+    };
+    if let Some(t) = &tag {
+        list.retain(|id| {
+            html.tree
+                .get(*id)
+                .map(|n| match n.value() {
+                    Node::Element(e) => e.name().eq_ignore_ascii_case(t),
+                    _ => false,
+                })
+                .unwrap_or(false)
+        });
+    }
+    for pred in &preds {
+        let p = pred.trim();
+        if p.is_empty() {
+            continue;
+        }
+        if let Ok(idx) = p.parse::<usize>() {
+            list = if idx >= 1 {
+                list.get(idx - 1).copied().into_iter().collect()
+            } else {
+                Vec::new()
+            };
+        } else if p == "last()" {
+            list = list.last().copied().into_iter().collect();
+        } else {
+            list.retain(|id| xpath_predicate_matches(html, *id, p));
+        }
+    }
+    list
+}
+
+fn eval_xpath_items(raw: &str, html: &Html, root: Option<NodeId>) -> Vec<XItem> {
+    let (expr, post_attr) = xpath_normalize(raw);
+    if expr.is_empty() {
+        return Vec::new();
+    }
+    let steps = split_xpath_steps(&expr);
+    let start_id = root.unwrap_or_else(|| html.tree.root().id());
+    let mut current: Vec<XItem> = vec![XItem::Node(start_id)];
+
+    for (axis, step) in &steps {
+        let step = step.trim();
+        if step.is_empty() || current.is_empty() {
+            continue;
+        }
+        if step == "text()" {
+            let mut outs: Vec<String> = Vec::new();
+            for item in &current {
+                if let XItem::Node(id) = item {
+                    let chunks = if *axis == XPathStepAxis::Descendant {
+                        xpath_text_nodes_desc(html, *id)
+                    } else {
+                        xpath_text_nodes_child(html, *id)
+                    };
+                    outs.extend(chunks);
+                }
+            }
+            current = outs.into_iter().map(XItem::Str).collect();
+            continue;
+        }
+        if let Some(rest) = step.strip_prefix('@') {
+            let attr = rest.trim();
+            let mut outs: Vec<String> = Vec::new();
+            for item in &current {
+                if let XItem::Node(id) = item {
+                    let ids = if *axis == XPathStepAxis::Descendant {
+                        xpath_descendant_elements(html, *id)
+                    } else {
+                        vec![*id]
+                    };
+                    for nid in ids {
+                        if let Some(el) = html.tree.get(nid).and_then(ElementRef::wrap) {
+                            let val = xpath_attr_value(&el, attr);
+                            if !val.trim().is_empty() {
+                                outs.push(val.trim().to_string());
+                            }
+                        }
+                    }
+                }
+            }
+            let joined = outs.join("\n");
+            current = if joined.is_empty() {
+                Vec::new()
+            } else {
+                vec![XItem::Str(joined)]
+            };
+            continue;
+        }
+        if matches!(step, "html()" | "innerHtml()" | "outerHtml()") {
+            let outer = step == "outerHtml()";
+            let mut outs: Vec<String> = Vec::new();
+            for item in &current {
+                if let XItem::Node(id) = item {
+                    let ids = if *axis == XPathStepAxis::Descendant {
+                        xpath_descendant_elements(html, *id)
+                    } else {
+                        vec![*id]
+                    };
+                    for nid in ids {
+                        if let Some(el) = html.tree.get(nid).and_then(ElementRef::wrap) {
+                            let val = if outer { el.html() } else { el.inner_html() };
+                            if !val.trim().is_empty() {
+                                outs.push(val);
+                            }
+                        }
+                    }
+                }
+            }
+            let joined = outs.join("\n");
+            current = if joined.is_empty() {
+                Vec::new()
+            } else {
+                vec![XItem::Str(joined)]
+            };
+            continue;
+        }
+        if matches!(step, "allText()" | "string()") {
+            let mut outs: Vec<String> = Vec::new();
+            for item in &current {
+                if let XItem::Node(id) = item {
+                    let ids = if *axis == XPathStepAxis::Descendant {
+                        xpath_descendant_elements(html, *id)
+                    } else {
+                        vec![*id]
+                    };
+                    for nid in ids {
+                        let t = xpath_all_text(html, nid);
+                        let t = t.trim();
+                        if !t.is_empty() {
+                            outs.push(t.to_string());
+                        }
+                    }
+                }
+            }
+            current = outs.into_iter().map(XItem::Str).collect();
+            continue;
+        }
+        let mut next: Vec<XItem> = Vec::new();
+        let mut seen: std::collections::HashSet<NodeId> = std::collections::HashSet::new();
+        for item in &current {
+            if let XItem::Node(id) = item {
+                for nid in xpath_select_step(html, *id, step, *axis) {
+                    if seen.insert(nid) {
+                        next.push(XItem::Node(nid));
+                    }
+                }
+            }
+        }
+        current = next;
+    }
+
+    if let Some(attr) = post_attr {
+        let ids: Vec<NodeId> = current
+            .into_iter()
+            .filter_map(|it| match it {
+                XItem::Node(id) => Some(id),
+                XItem::Str(_) => None,
+            })
+            .collect();
+        let s = extract_nodes(html, &ids, Some(attr.as_str()));
+        return if s.is_empty() {
+            Vec::new()
+        } else {
+            vec![XItem::Str(s)]
+        };
+    }
+    current
+}
+
+fn xpath_items_to_string(html: &Html, items: Vec<XItem>) -> String {
+    let mut outs: Vec<String> = Vec::new();
+    for it in items {
+        match it {
+            XItem::Str(s) => {
+                let t = s.trim();
+                if !t.is_empty() {
+                    outs.push(t.to_string());
+                }
+            }
+            XItem::Node(id) => {
+                let t = clean_inline(&xpath_all_text(html, id));
+                if !t.is_empty() {
+                    outs.push(t);
+                }
+            }
+        }
+    }
+    outs.join("\n")
+}
+
+fn eval_xpath_string(rule: &str, content: &Content) -> String {
+    match content {
+        Content::Html(html, root, _) => {
+            let items = eval_xpath_items(rule, html, *root);
+            xpath_items_to_string(html, items)
+        }
+        Content::Text(s, _) => {
+            let doc = Html::parse_document(s);
+            let items = eval_xpath_items(rule, &doc, None);
+            xpath_items_to_string(&doc, items)
+        }
+        Content::Json(_, _) => String::new(),
+    }
+}
+
+fn xpath_items(rule: &str, content: &Content) -> Vec<Content> {
+    match content {
+        Content::Html(html, root, url) => {
+            let items = eval_xpath_items(rule, html, *root);
+            let mut out = Vec::new();
+            for it in items {
+                match it {
+                    XItem::Node(id) => out.push(Content::Html(html.clone(), Some(id), url.clone())),
+                    XItem::Str(s) => {
+                        if !s.trim().is_empty() {
+                            out.push(Content::Text(s, url.clone()));
+                        }
+                    }
+                }
+            }
+            out
+        }
+        Content::Text(s, url) => {
+            let doc = Rc::new(Html::parse_document(s));
+            let items = eval_xpath_items(rule, &doc, None);
+            let mut out = Vec::new();
+            for it in items {
+                match it {
+                    XItem::Node(id) => out.push(Content::Html(doc.clone(), Some(id), url.clone())),
+                    XItem::Str(s) => {
+                        if !s.trim().is_empty() {
+                            out.push(Content::Text(s, url.clone()));
+                        }
+                    }
+                }
+            }
+            out
+        }
+        Content::Json(_, _) => Vec::new(),
     }
 }
 
@@ -978,6 +1706,15 @@ fn split_attr(rule: &str) -> (Vec<String>, Option<String>) {
     if parts.len() == 1 {
         let only = &parts[0];
         if is_text_attr(only) {
+            return (Vec::new(), Some(only.clone()));
+        }
+        // 列表项内容本身就是元素时，书源常直接写 `@href` / `@title` 取当前节点属性
+        if rule.trim_start().starts_with('@')
+            && is_attr_name(only)
+            && only
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        {
             return (Vec::new(), Some(only.clone()));
         }
         return (parts, None);
@@ -1561,6 +2298,72 @@ mod tests {
             eval_string("$.id@js:'v' + result@js:result + '0'", &c),
             "v420"
         );
+    }
+
+    #[test]
+    fn xpath_rules() {
+        let c = html(
+            r#"<html><head>
+                 <meta property="og:novel:book_name" content="斗罗大陆">
+                 <meta property="og:novel:author" content="唐家三少">
+                 <meta property="og:description" content="简介内容">
+               </head><body>
+                 <div id="list"><dl>
+                   <dt>第一卷</dt><dd><a href="/c/1">第一章</a></dd>
+                   <dt>第二卷</dt><dd><a href="/c/2">第二章</a></dd>
+                 </dl></div>
+                 <div id="content"><p>第一段</p><p>第二段</p></div>
+                 <div class="note">这是一段<i>简介</i></div>
+                 <h4><a href="/b/1">最新章</a></h4>
+                 <ul><li><span>VIP</span><a href="/v/1" title="卷一">卷一</a></li></ul>
+                 <div class="total"><span>总字数</span><span>123万</span></div>
+               </body></html>"#,
+        );
+        assert_eq!(
+            eval_string("//meta[@property=\"og:novel:book_name\"]/@content", &c),
+            "斗罗大陆"
+        );
+        assert_eq!(
+            eval_string("//meta[@property='og:novel:author']/@content", &c),
+            "唐家三少"
+        );
+        assert_eq!(eval_string("//div[@id=\"content\"]/p/text()", &c), "第一段\n第二段");
+        assert_eq!(
+            eval_string("//*[@id=\"content\"]@html", &c),
+            "<p>第一段</p><p>第二段</p>"
+        );
+        assert_eq!(
+            eval_string("//div[contains(@class,\"note\")]//text()", &c),
+            "这是一段\n简介"
+        );
+        assert_eq!(
+            eval_string("//div[@class=\"total\"]/span[2]/text()", &c),
+            "123万"
+        );
+        assert_eq!(
+            eval_string("//*[@property=\"og:description\"]/@ content", &c),
+            "简介内容"
+        );
+        assert_eq!(eval_string("///h4[1]/a/text()", &c), "最新章");
+        assert_eq!(eval_string("//h4[1]/a/text()<js>result + '!'</js>", &c), "最新章!");
+        assert_eq!(
+            eval_string("//div[@id=\"content\"]/allText()", &c),
+            "第一段第二段"
+        );
+        assert_eq!(
+            eval_string("//*[text()=\"总字数\"]//text()##总字数##字", &c),
+            "字"
+        );
+
+        let dd = eval_items("//*[@id=\"list\"]//dt[2]/following-sibling::dd/a", &c).unwrap();
+        assert_eq!(dd.len(), 1);
+        assert_eq!(eval_string("//a/text()", &dd[0]), "第二章");
+        assert_eq!(eval_string("@href", &dd[0]), "/c/2");
+
+        let lis = eval_items("//li[span]/a", &c).unwrap();
+        assert_eq!(lis.len(), 1);
+        assert_eq!(eval_string("//a/@title", &lis[0]), "卷一");
+        assert_eq!(eval_string("//@href", &lis[0]), "/v/1");
     }
 
     #[test]

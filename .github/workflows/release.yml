@@ -61,7 +61,8 @@ jobs:
             **说明**
             - 推送到 `main` 分支会自动更新本「最新构建」预发布条目；推送 `v*` 标签会生成正式版本。
             - 当前为 v0.1.0 开发预览版：已支持 Legado 书源 JSON 直接导入即用（书源管理 → 导入书源，选择如 `662.json`），多书源并发搜索、书籍详情、目录、正文阅读、书架与阅读进度、主题切换均已可用。
-            - 书源规则兼容 HTML/CSS 选择器、JSONPath、`@js:` / `<js>`、`{{}}` 模板、`##正则##替换`、POST/URL 选项等；暂不支持 XPath 规则、`java.getElements/setContent` DOM 脚本、AES/DESede 加密正文、loginUrl 登录与发现页，部分第三方书源站点本身也已失效。
+            - 书源规则兼容 HTML/CSS 选择器、XPath 常用子集（`//`、`@xpath:`、属性/文本谓词、`following-sibling::`、`/text()`、`/@attr`、`/html()` 等）、JSONPath、`@js:` / `<js>`、`{{}}` 模板、`##正则##替换`、POST/URL 选项等；暂不支持 XPath 高级语法、`java.getElements/setContent` DOM 脚本、AES/DESede 加密正文、loginUrl 登录与发现页，部分第三方书源站点本身也已失效。
+            - 界面优化：左侧导航栏颜色随主题（浅色/深色/跟随系统）自动切换；删除书籍与书源时弹出确认窗口，确认后才执行删除。
             - 软件不内置任何书源与书籍内容，书源由用户自行导入。
           releaseDraft: false
           prerelease: ${{ !startsWith(github.ref, 'refs/tags/v') }}

@@ -2,6 +2,7 @@
 import { computed, onMounted, ref } from "vue";
 import { api, type BookSourceSummary } from "../api";
 import { toast } from "../composables/toast";
+import ConfirmDialog from "../components/ConfirmDialog.vue";
 
 type FilterTab = "all" | "enabled" | "disabled";
 
@@ -11,8 +12,8 @@ const importing = ref(false);
 const keyword = ref("");
 const tab = ref<FilterTab>("all");
 const fileInput = ref<HTMLInputElement | null>(null);
-const confirmDelId = ref<number | null>(null);
-let confirmTimer: number | undefined;
+const pendingDelete = ref<BookSourceSummary | null>(null);
+const deleting = ref(false);
 
 const typeNames: Record<number, string> = {
   0: "文本",
@@ -93,24 +94,24 @@ async function toggleSource(s: BookSourceSummary) {
   }
 }
 
-async function removeSource(s: BookSourceSummary) {
-  // 第一次点击变成“确认删除？”，3 秒内再次点击才真正删除（避免误删）
-  if (confirmDelId.value !== s.id) {
-    confirmDelId.value = s.id;
-    window.clearTimeout(confirmTimer);
-    confirmTimer = window.setTimeout(() => {
-      if (confirmDelId.value === s.id) confirmDelId.value = null;
-    }, 3000);
-    return;
-  }
-  confirmDelId.value = null;
-  window.clearTimeout(confirmTimer);
+function removeSource(s: BookSourceSummary) {
+  if (deleting.value) return;
+  pendingDelete.value = s;
+}
+
+async function confirmDelete() {
+  const s = pendingDelete.value;
+  if (!s || deleting.value) return;
+  deleting.value = true;
   try {
     await api.deleteBookSource(s.id);
+    pendingDelete.value = null;
     toast(`已删除书源「${s.name}」`, "success");
     await loadSources();
   } catch (err) {
     toast(`删除失败：${err}`, "warning");
+  } finally {
+    deleting.value = false;
   }
 }
 
@@ -240,10 +241,9 @@ onMounted(loadSources);
               <td>
                 <button
                   class="btn btn-ghost btn-sm danger"
-                  :class="{ 'is-confirming': confirmDelId === s.id }"
                   @click="removeSource(s)"
                 >
-                  {{ confirmDelId === s.id ? "确认删除？" : "删除" }}
+                  删除
                 </button>
               </td>
             </tr>
@@ -256,6 +256,20 @@ onMounted(loadSources);
         </table>
       </div>
     </div>
+
+    <ConfirmDialog
+      :open="pendingDelete !== null"
+      title="删除书源"
+      :message="pendingDelete ? `确定要删除书源「${pendingDelete.name}」吗？` : ''"
+      confirm-text="删除"
+      cancel-text="取消"
+      danger
+      :busy="deleting"
+      @confirm="confirmDelete"
+      @cancel="pendingDelete = null"
+    >
+      <p class="faint" style="font-size: 12.5px">删除后该源将不再参与搜索和加载，需要时可重新导入书源文件。</p>
+    </ConfirmDialog>
   </section>
 </template>
 
@@ -339,11 +353,6 @@ onMounted(loadSources);
   background: rgba(192, 57, 43, 0.1);
 }
 
-.btn.danger.is-confirming {
-  color: #c0392b;
-  background: rgba(192, 57, 43, 0.12);
-  font-weight: 600;
-}
 
 .switch {
   position: relative;

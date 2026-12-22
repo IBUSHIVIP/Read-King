@@ -976,6 +976,77 @@ mod tests {
         );
     }
 
+    /// XPath 书源联网冒烟（默认忽略）：挑出含 `//` / `@xpath:` 规则的文本源，验证搜索、详情、目录。
+    /// 运行：cargo test --lib -- --ignored live_probe_xpath --nocapture
+    #[test]
+    #[ignore]
+    fn live_probe_xpath() {
+        let path = std::env::var("READKING_SOURCES_JSON")
+            .unwrap_or_else(|_| r"C:\Users\16515\Desktop\阅读\662.json".to_string());
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            println!("skip: 找不到 {path}");
+            return;
+        };
+        let report = crate::source::parse_sources(&text).unwrap();
+        let uses_xpath = |s: &BookSource| {
+            let joined = format!(
+                "{}\n{}\n{}\n{}\n{}",
+                s.search_rule().book_list(),
+                s.book_info_rule().name(),
+                s.book_info_rule().author(),
+                s.book_info_rule().intro(),
+                s.toc_rule().chapter_list()
+            );
+            joined.contains("//") || joined.contains("@xpath:")
+        };
+        let mut picks: Vec<&BookSource> = Vec::new();
+        for s in report.sources.iter().map(|p| &p.source) {
+            if !s.is_enabled() || s.source_type() != 0 || !uses_xpath(s) {
+                continue;
+            }
+            if picks.iter().any(|p| p.url() == s.url() || p.name() == s.name()) {
+                continue;
+            }
+            picks.push(s);
+            if picks.len() >= 10 {
+                break;
+            }
+        }
+        println!("含 XPath 规则的抽样书源: {} 个", picks.len());
+        let keyword = "斗罗大陆";
+        let mut ok_info = 0usize;
+        let mut ok_toc = 0usize;
+        for src in &picks {
+            let searched = match search(src, keyword) {
+                Ok(books) if !books.is_empty() => books[0].book_url.clone(),
+                Ok(_) => {
+                    println!("[搜索空] {}", src.name());
+                    continue;
+                }
+                Err(e) => {
+                    println!("[搜索失败] {} | {}", src.name(), e.lines().next().unwrap_or(""));
+                    continue;
+                }
+            };
+            match book_info(src, &searched) {
+                Ok(info) => {
+                    ok_info += 1;
+                    println!("[详情OK] {} | {} / {}", src.name(), info.name, info.author);
+                    match toc(src, &info.toc_url) {
+                        Ok(chapters) if !chapters.is_empty() => {
+                            ok_toc += 1;
+                            println!("  [目录OK] {} 章 | 首章: {}", chapters.len(), chapters[0].title);
+                        }
+                        Ok(_) => println!("  [目录空] {}", src.name()),
+                        Err(e) => println!("  [目录失败] {} | {}", src.name(), e.lines().next().unwrap_or("")),
+                    }
+                }
+                Err(e) => println!("[详情失败] {} | {}", src.name(), e.lines().next().unwrap_or("")),
+            }
+        }
+        println!("XPath 冒烟：搜索有结果 {} / 详情成功 {ok_info} / 目录成功 {ok_toc}", picks.len());
+    }
+
     fn sample_full_chain(src: &BookSource, book_url: &str) {
         match book_info(src, book_url) {
             Ok(info) => {

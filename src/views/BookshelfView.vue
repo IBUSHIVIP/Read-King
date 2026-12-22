@@ -3,13 +3,14 @@ import { onMounted, ref } from "vue";
 import { useRouter } from "vue-router";
 import { api, type BookSummary } from "../api";
 import { toast } from "../composables/toast";
+import ConfirmDialog from "../components/ConfirmDialog.vue";
 
 const router = useRouter();
 const books = ref<BookSummary[]>([]);
 const loading = ref(true);
 const busyId = ref<number | null>(null);
-const confirmDelId = ref<number | null>(null);
-let confirmTimer: number | undefined;
+const pendingDelete = ref<BookSummary | null>(null);
+const deleting = ref(false);
 
 async function refresh() {
   loading.value = true;
@@ -44,27 +45,25 @@ async function refreshBook(b: BookSummary) {
   }
 }
 
-async function removeBook(b: BookSummary) {
-  if (busyId.value) return;
-  // 第一次点击变成“确认删除？”，3 秒内再次点击才真正删除
-  if (confirmDelId.value !== b.id) {
-    confirmDelId.value = b.id;
-    window.clearTimeout(confirmTimer);
-    confirmTimer = window.setTimeout(() => {
-      if (confirmDelId.value === b.id) confirmDelId.value = null;
-    }, 3000);
-    return;
-  }
-  confirmDelId.value = null;
-  window.clearTimeout(confirmTimer);
+function removeBook(b: BookSummary) {
+  if (busyId.value || deleting.value) return;
+  pendingDelete.value = b;
+}
+
+async function confirmDelete() {
+  const b = pendingDelete.value;
+  if (!b || deleting.value) return;
+  deleting.value = true;
   busyId.value = b.id;
   try {
     await api.deleteBook(b.id);
+    pendingDelete.value = null;
     toast(`已删除《${b.name}》`, "success");
     await refresh();
   } catch (err) {
     toast(`删除失败：${err}`, "warning");
   } finally {
+    deleting.value = false;
     busyId.value = null;
   }
 }
@@ -146,16 +145,31 @@ onMounted(refresh);
             <button class="btn btn-sm" @click="openDetail(book)">详情</button>
             <button
               class="btn btn-sm danger"
-              :class="{ 'is-confirming': confirmDelId === book.id }"
               :disabled="busyId === book.id"
               @click="removeBook(book)"
             >
-              {{ confirmDelId === book.id ? "确认删除？" : "删除" }}
+              删除
             </button>
           </div>
         </article>
       </div>
     </div>
+
+    <ConfirmDialog
+      :open="pendingDelete !== null"
+      title="删除书籍"
+      :message="pendingDelete ? `确定要从书架删除《${pendingDelete.name}》吗？` : ''"
+      confirm-text="删除"
+      cancel-text="取消"
+      danger
+      :busy="deleting"
+      @confirm="confirmDelete"
+      @cancel="pendingDelete = null"
+    >
+      <p v-if="pendingDelete" class="faint" style="font-size: 12.5px">
+        将同时清除这本书在本机的目录缓存和阅读进度，此操作无法撤销。
+      </p>
+    </ConfirmDialog>
   </section>
 </template>
 
@@ -254,12 +268,6 @@ onMounted(refresh);
 .btn.danger:hover {
   color: #c0392b;
   background: rgba(192, 57, 43, 0.1);
-}
-
-.btn.danger.is-confirming {
-  color: #c0392b;
-  background: rgba(192, 57, 43, 0.14);
-  font-weight: 600;
 }
 
 .btn:disabled {
