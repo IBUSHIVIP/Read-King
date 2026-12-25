@@ -12,6 +12,8 @@ export function applyTheme() {
     themeMode.value === "dark" ||
     (themeMode.value === "system" && media.matches);
   document.documentElement.dataset.theme = isDark ? "dark" : "light";
+  // 同步 Windows 原生标题栏（软件名称所在的一行）的明暗外观
+  void api.setWindowTheme(isDark ? "dark" : "light").catch(() => {});
 }
 
 export async function initTheme() {

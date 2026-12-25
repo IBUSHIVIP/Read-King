@@ -24,7 +24,7 @@
 
 | 模块 | 状态 | 说明 |
 |---|---|---|
-| 工程骨架 | ✅ | Tauri v2 + Vue 3 + Vite + TypeScript，应用图标、窗口配置、NSIS 安装包配置 |
+| 工程骨架 | ✅ | Tauri v2 + Vue 3 + Vite + TypeScript，全新 SVG 应用图标（标题栏 / 任务栏 / 侧边栏 / 安装包统一使用），窗口配置、NSIS 安装包配置 |
 | 数据库层 | ✅ | SQLite（`rusqlite` bundled），首次启动自动建库建表，`PRAGMA user_version` 版本管理 |
 | 书源导入 | ✅ | 「书源管理 → 导入书源」选择 Legado 书源 JSON（如 `662.json`）即可导入；按「名称 + 地址」去重合并，重复导入为更新；支持启用 / 停用 / 删除、按名称地址分组筛选 |
 | 书源规则引擎 | ✅ | Rust 实现的 Legado 规则解释器：HTML/CSS 选择器、JSONPath、`@js:`/`<js>`（内置 boa JS 引擎 + `java.*` 桥接）、`{{}}` 模板、`##正则##替换`、URL 选项（method / body / headers / charset）、`&&`/`||`/`%%`/`@@` 组合、`nextTocUrl` / `nextContentUrl` 翻页 |
@@ -32,8 +32,9 @@
 | 书籍详情 | ✅ | 实时从书源获取书籍信息与目录（自动识别分卷、自动翻页目录），支持直接「加入书架」；**支持一键换源**：详情页（含加载失败时）点击「换源」，自动并行搜索已启用文本源并筛选同名/同作者候选，切换后书架书籍保留阅读进度、清空旧源缓存 |
 | 阅读器 | ✅ | 章节正文抓取与本地缓存、按段落排版、字号调节（A-/A+，14–32px，记忆到本地）、目录抽屉、上一章 / 下一章、键盘方向键翻页、阅读进度自动保存；工具栏支持**边读边换源**，切换后自动定位到当前阅读章节 |
 | 书架 | ✅ | 封面卡片、最新章、「已读至第 N 章」、刷新目录、查看详情、删除（弹窗确认） |
-| 主题 | ✅ | 浅色（清新薄荷绿）/ 深色 / 跟随系统，侧边栏与正文卡片颜色随主题自动适配 |
-| 主题切换 | ✅ | 跟随系统 / 浅色 / 深色，保存到 `settings` 表 |
+| 主题 | ✅ | 浅色（清新薄荷绿）/ 深色 / 跟随系统，侧边栏、正文卡片与**原生窗口标题栏**（软件名称所在的一行）同步适配；侧栏与内容区、卡片、按钮、输入框、弹窗均采用统一圆角矩形设计 |
+| 主题切换 | ✅ | 跟随系统 / 浅色 / 深色，保存到 `settings` 表，切换时同步更新 Windows 标题栏明暗主题 |
+| 应用内更新 | ✅ | 设置 → 软件更新 → 检查更新：读取 Release 中的 `latest.json` 并比较构建提交号；发现新构建后一键下载免安装 exe、校验 SHA-256、自动替换当前程序并重启，不再需要手动到 GitHub 下载 |
 | 发现页 | ⏸ 占位 | 页面框架已就绪，探索 / 发现书单待后续版本接入 |
 | 其他 | 🚧 规划中 | 书源编辑与调试、本地书 TXT/EPUB、替换净化、备份同步、RSS 等 |
 
@@ -74,8 +75,9 @@ ReadKing/
 │  ├─ router.ts                  # 页面路由：书架 / 搜索 / 发现 / 书源 / 设置 / 详情 / 阅读
 │  ├─ api.ts                     # 对 Rust 命令的类型化封装
 │  ├─ store.ts                   # 全局应用信息
-│  ├─ theme.ts                   # 主题切换（持久化到数据库 settings 表）
-│  ├─ styles.css                 # 全局样式与明暗主题变量
+│  ├─ theme.ts                   # 主题切换（持久化 + 同步 Windows 标题栏主题）
+│  ├─ updates.ts                 # 应用内更新状态、下载进度与检查更新
+│  ├─ styles.css                 # 全局样式、圆角矩形组件与明暗主题变量
 │  ├─ composables/toast.ts       # 轻提示
 │  ├─ components/ToastHost.vue
 │  └─ views/
@@ -85,18 +87,19 @@ ReadKing/
 │     ├─ ReaderView.vue          # 阅读器
 │     ├─ ExploreView.vue         # 发现（占位）
 │     ├─ BookSourceView.vue      # 书源管理：导入 / 启停 / 删除 / 筛选
-│     └─ SettingsView.vue        # 设置：主题 / 数据路径 / 开发进度
+│     └─ SettingsView.vue        # 设置：主题 / 软件更新 / 数据路径 / 开发进度
 └─ src-tauri/                    # 后端（Rust）
    ├─ Cargo.toml
    ├─ tauri.conf.json
    ├─ capabilities/default.json
-   ├─ icons/                     # 应用图标（由 app-icon.png 生成）
+   ├─ build.rs                    # 把当前 Git 提交号编译进程序（供应用内更新比对）
+   ├─ icons/                     # 应用图标（由 public/readking.svg 生成）
    └─ src/
       ├─ main.rs
       ├─ lib.rs                  # 应用入口：初始化数据库、注册命令
       ├─ db.rs                   # 数据表结构、迁移、查询方法、单元测试
       ├─ source.rs               # Legado 书源 JSON 解析（RuleSearch / RuleBookInfo / RuleToc / RuleContent）
-      ├─ commands.rs             # Tauri IPC 命令（书源、搜索、详情、书架、目录、正文、进度、设置）
+      ├─ commands.rs             # Tauri IPC 命令（书源、搜索、详情、书架、目录、正文、进度、设置、应用内更新、窗口主题）
       └─ engine/
          ├─ mod.rs               # 书源链路：search / book_info / toc / chapter_content
          ├─ http.rs              # 请求层：阻断式 reqwest + Cookie + 编码探测 + URL 选项
@@ -124,7 +127,7 @@ cd ReadKing
 npm install
 npm run tauri dev        # 启动开发模式（热更新）
 npm run build            # 仅做前端类型检查 + 打包
-cargo test --manifest-path src-tauri/Cargo.toml --lib   # 运行 Rust 单元测试（20 passed, 2 个联网探针 ignored）
+cargo test --manifest-path src-tauri/Cargo.toml --lib   # 运行 Rust 单元测试（22 passed, 3 个联网探针 ignored）
 ```
 
 可选的联网冒烟测试（需要外网，结果依赖第三方书源站点可达性）：
@@ -146,7 +149,7 @@ git commit -m "说明本次改动"
 git push
 ```
 
-推送到 `main` 分支后，Actions 自动在 `windows-latest` 上执行 `npm ci` → `npm run tauri build`，并把安装包与免安装可执行文件上传到 Releases 中的「**Read King 最新构建**」预发布条目（标签 `latest`），每次推送覆盖更新。
+推送到 `main` 分支后，Actions 自动在 `windows-latest` 上执行 `npm ci` → `npm run tauri build`，把安装包与免安装可执行文件上传到 Releases 中的「**Read King 最新构建**」预发布条目（标签 `latest`），并生成 `latest.json`（版本、提交号、exe 下载地址、大小与 SHA-256）。软件内「设置 → 软件更新」会读取该清单进行应用内更新，每次推送覆盖更新。
 
 > 注：GitHub 会把 Release 附件文件名中的空格显示为 `.`，因此页面上的附件名为 `Read.King_0.1.0_x64-setup.exe` 与 `Read.King.exe`，下载后重命名不影响使用。
 
@@ -171,7 +174,7 @@ git push
 ### 3. 本地可选验证（提交前建议执行）
 
 - `npm run build`：`vue-tsc --noEmit` 无报错、Vite 打包成功
-- `cargo test --manifest-path src-tauri/Cargo.toml --lib`：20 项单元测试全部通过（另有 2 项联网探针默认 ignored）
+- `cargo test --manifest-path src-tauri/Cargo.toml --lib`：22 项单元测试全部通过（另有 3 项联网探针默认 ignored）
 - 如需本地生成与线上一致的 release 可执行文件用于冒烟：`npm run tauri build -- --no-bundle`（会先构建前端，再以 `custom-protocol` 特性编译并内嵌页面；产物为 `src-tauri/target/release/Read King.exe`）。注意不要只跑 `cargo build --release`，那样不会启用 `custom-protocol`，运行时仍会尝试连接开发服务器而显示 `localhost 拒绝连接`。产物目录已被 `.gitignore` 忽略，不会提交。
 
 ## 八、常见问题

@@ -66,6 +66,10 @@ jobs:
             - 新增「换源」：书籍详情页（包括加载失败页）点击「换源」，并行搜索已启用书源并过滤同名/同作者候选；切换到可用书源后可正常查看详情、目录与正文，书架书籍换源会尽量保留阅读进度。
             - 阅读页也可随时换源：工具栏点击「换源」，切换后自动定位到当前正在阅读的章节，阅读进度按章节序号保留。
             - 浅色主题升级为清新薄荷绿配色（白色卡片 + 青绿主色 + 浅薄荷侧栏），深色主题保持原有暖色风格。
+            - 应用内更新：在「设置 → 软件更新」点击「检查更新」，发现新构建后可一键下载、校验、自动替换并重启，无需再手动到 GitHub 下载。
+            - 界面全面采用圆角矩形设计（侧栏、内容面板、卡片、按钮、输入框、弹窗与进度条），整体更柔和统一。
+            - 全新 SVG 应用图标：侧边栏品牌标识、窗口/任务栏图标、可执行文件图标与 favicon 全部替换为提供的 Read King 渐变书本图标。
+            - 窗口标题栏跟随主题：切换浅色 / 深色 / 跟随系统时，系统标题栏（软件名称所在的一行）同步切换明暗外观。
             - 软件不内置任何书源与书籍内容，书源由用户自行导入。
           releaseDraft: false
           prerelease: ${{ !startsWith(github.ref, 'refs/tags/v') }}
@@ -80,3 +84,30 @@ jobs:
           $exe = "src-tauri/target/release/Read King.exe"
           if (-not (Test-Path -LiteralPath $exe)) { throw "standalone exe not found: $exe" }
           gh release upload $tag $exe --clobber
+
+      - name: Generate and upload update manifest
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          $tag = if ($env:GITHUB_REF -like "refs/tags/v*") { $env:GITHUB_REF_NAME } else { "latest" }
+          $exe = "src-tauri/target/release/Read King.exe"
+          if (-not (Test-Path -LiteralPath $exe)) { throw "standalone exe not found: $exe" }
+          $config = Get-Content -LiteralPath "src-tauri/tauri.conf.json" -Raw -Encoding UTF8 | ConvertFrom-Json
+          $version = [string]$config.version
+          $sha = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          $size = (Get-Item -LiteralPath $exe).Length
+          $shortSha = $env:GITHUB_SHA.Substring(0, 7)
+          $manifest = [ordered]@{
+            version = $version
+            commit = $env:GITHUB_SHA
+            tag = $tag
+            publishedAt = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+            exeUrl = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/$tag/Read.King.exe"
+            exeSize = $size
+            exeSha256 = $sha
+            notes = "最新构建 $shortSha：应用内自动更新、统一圆角矩形界面、全新 SVG 应用图标与窗口标题栏主题适配。"
+          }
+          $manifest | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath "latest.json" -Encoding UTF8
+          gh release upload $tag latest.json --clobber

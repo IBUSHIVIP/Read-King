@@ -1,6 +1,31 @@
 <script setup lang="ts">
 import { appStore } from "../store";
 import { setTheme, themeMode, type ThemeMode } from "../theme";
+import { updateStore } from "../updates";
+
+function shortSha(sha?: string | null) {
+  if (!sha || sha === "unknown") return "未知";
+  return sha.slice(0, 7);
+}
+
+function formatTime(value?: string | null) {
+  if (!value) return "—";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return value;
+  return date.toLocaleString("zh-CN", { hour12: false });
+}
+
+function formatMb(bytes?: number | null) {
+  if (!bytes || bytes <= 0) return "—";
+  return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+}
+
+function updatePercent() {
+  const p = updateStore.progress;
+  if (p.percent > 0) return p.percent;
+  if (p.total > 0) return Math.min(100, Math.round((p.downloaded / p.total) * 100));
+  return 0;
+}
 
 const themeOptions: { value: ThemeMode; label: string }[] = [
   { value: "system", label: "跟随系统" },
@@ -17,6 +42,7 @@ const roadmap: { name: string; status: Status; note: string }[] = [
   { name: "书源导入与管理（662.json 导入即可用）", status: "done", note: "已完成" },
   { name: "多书源并发搜索 / 书籍详情 / 目录 / 正文", status: "done", note: "已完成" },
   { name: "阅读器与书架（排版、字号、目录、阅读进度、详情页/阅读页换源）", status: "done", note: "已完成" },
+  { name: "应用内更新 / 圆角矩形 UI / SVG 图标 / 窗口标题栏主题", status: "done", note: "已完成" },
   { name: "发现页探索 / 书源编辑与分步调试", status: "todo", note: "待开发" },
   { name: "兼容性增强：加密正文、JS DOM 桥接、XPath 高级语法", status: "todo", note: "待开发" },
   { name: "本地书 TXT / EPUB", status: "todo", note: "待开发" },
@@ -46,7 +72,7 @@ const statusMeta: Record<Status, { label: string; cls: string }> = {
         <div class="setting-row">
           <div>
             <div class="setting-name">主题</div>
-            <div class="faint">选择界面的明暗外观，设置会保存到本地数据库</div>
+            <div class="faint">界面与窗口标题栏同步切换明暗外观，设置会保存到本地数据库</div>
           </div>
           <div class="segmented">
             <button
@@ -59,6 +85,67 @@ const statusMeta: Record<Status, { label: string; cls: string }> = {
               {{ opt.label }}
             </button>
           </div>
+        </div>
+      </div>
+
+      <div class="card settings-card update-card">
+        <div class="section-title">软件更新</div>
+        <div class="setting-row">
+          <div>
+            <div class="setting-name">应用内更新</div>
+            <div class="faint">
+              当前 v{{ appStore.info?.version ?? "0.1.0" }} · 构建
+              {{ shortSha(appStore.info?.buildCommit) }}。发现新构建后可一键下载并自动重启安装，无需手动到 GitHub 下载。
+            </div>
+          </div>
+          <button
+            class="btn btn-primary"
+            :disabled="updateStore.checking || updateStore.installing"
+            @click="updateStore.check(false)"
+          >
+            {{ updateStore.checking ? "检查中…" : "检查更新" }}
+          </button>
+        </div>
+
+        <div v-if="updateStore.info?.available" class="update-panel">
+          <div class="update-head">
+            <div class="update-title">
+              发现新版本
+              <span class="tag accent">可更新</span>
+            </div>
+            <span class="faint">最新构建 {{ shortSha(updateStore.info.latestCommit) }}</span>
+          </div>
+          <p class="update-notes">
+            {{ updateStore.info.notes || "GitHub 上已有新的构建版本，建议下载并安装更新。" }}
+          </p>
+          <div class="update-meta faint">
+            发布时间：{{ formatTime(updateStore.info.publishedAt) }} · 更新包：{{ formatMb(updateStore.info.size) }}
+          </div>
+
+          <div v-if="updateStore.installing" class="update-progress">
+            <div class="progress-track">
+              <div class="progress-fill" :style="{ width: `${updatePercent()}%` }" />
+            </div>
+            <div class="progress-text faint">
+              <span>正在下载更新… {{ updatePercent() }}%</span>
+              <span>{{ formatMb(updateStore.progress.downloaded) }} / {{ formatMb(updateStore.progress.total || updateStore.info.size) }}</span>
+            </div>
+          </div>
+          <div v-else class="update-actions">
+            <button class="btn btn-primary" @click="updateStore.install()">立即下载并安装</button>
+            <span class="faint">下载完成后自动校验并替换当前程序，随后自动重启</span>
+          </div>
+        </div>
+        <div
+          v-else-if="updateStore.checked && updateStore.info && !updateStore.error"
+          class="update-panel update-ok"
+        >
+          <span class="tag ok">已是最新</span>
+          <span class="faint">当前构建 {{ shortSha(updateStore.info.currentCommit) }} 已是最新版本。</span>
+        </div>
+        <div v-if="updateStore.error" class="update-error">{{ updateStore.error }}</div>
+        <div class="faint update-tip">
+          更新包来自 GitHub Release，并会校验 SHA-256；书架、书源与阅读进度均保存在本机，更新不会影响数据。
         </div>
       </div>
 
@@ -136,6 +223,113 @@ const statusMeta: Record<Status, { label: string; cls: string }> = {
   color: var(--text);
   font-weight: 600;
   box-shadow: 0 1px 4px rgba(0, 0, 0, 0.08);
+}
+
+.update-card {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.update-card .section-title {
+  margin-bottom: 0;
+}
+
+.update-card .setting-row {
+  align-items: flex-start;
+}
+
+.update-panel {
+  background: var(--bg-elev-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: 16px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.update-ok {
+  flex-direction: row;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 16px;
+}
+
+.update-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.update-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 650;
+  font-size: 14px;
+}
+
+.update-notes {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.7;
+  color: var(--text-2);
+}
+
+.update-meta {
+  font-size: 12px;
+}
+
+.update-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-top: 2px;
+}
+
+.update-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  margin-top: 2px;
+}
+
+.progress-track {
+  height: 10px;
+  border-radius: 999px;
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+  overflow: hidden;
+  padding: 1px;
+}
+
+.progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--accent), var(--side-accent));
+  transition: width 0.18s ease;
+}
+
+.progress-text {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.update-error {
+  padding: 10px 14px;
+  border-radius: var(--radius-sm);
+  background: var(--warn-soft);
+  color: var(--warn);
+  font-size: 12.5px;
+  line-height: 1.6;
+}
+
+.update-tip {
+  line-height: 1.6;
 }
 
 .roadmap {

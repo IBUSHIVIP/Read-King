@@ -4,10 +4,13 @@ import { RouterLink, RouterView } from "vue-router";
 import ToastHost from "./components/ToastHost.vue";
 import { appStore } from "./store";
 import { initTheme } from "./theme";
+import { updateStore } from "./updates";
 
 onMounted(async () => {
   await appStore.init();
   await initTheme();
+  // 启动后静默检查是否有新构建，有更新时在「设置」导航上显示提示
+  void updateStore.check(true);
 });
 
 const navItems = [
@@ -24,12 +27,7 @@ const navItems = [
     <aside class="sidebar">
       <div class="brand">
         <div class="brand-mark">
-          <svg viewBox="0 0 64 64" width="30" height="30" aria-hidden="true">
-            <path d="M12 16h14a10 10 0 0 1 10 10v24a7 7 0 0 0-7-7H12z" fill="var(--brand-left)" />
-            <path d="M52 16H38a10 10 0 0 0-10 10v24a7 7 0 0 1 7-7h17z" fill="var(--brand-right)" />
-            <path d="M19 24h9M19 30h9" stroke="var(--brand-ink)" stroke-width="2.4" stroke-linecap="round" />
-            <path d="M36 24h9M36 30h9" stroke="var(--brand-ink)" stroke-width="2.4" stroke-linecap="round" />
-          </svg>
+          <img src="/readking.svg" alt="Read King" draggable="false" />
         </div>
         <div class="brand-text">
           <div class="brand-name">Read King</div>
@@ -66,13 +64,18 @@ const navItems = [
             <circle cx="12" cy="12" r="3" />
             <path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1 1.55V21a2 2 0 1 1-4 0v-.09a1.7 1.7 0 0 0-1.11-1.55 1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.7 1.7 0 0 0 .34-1.87 1.7 1.7 0 0 0-1.55-1H3a2 2 0 1 1 0-4h.09a1.7 1.7 0 0 0 1.55-1.11 1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.7 1.7 0 0 0 1.87.34h.01a1.7 1.7 0 0 0 1-1.55V3a2 2 0 1 1 4 0v.09a1.7 1.7 0 0 0 1 1.55 1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.7 1.7 0 0 0-.34 1.87v.01a1.7 1.7 0 0 0 1.55 1H21a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.55 1z" />
           </svg>
-          <span>{{ item.label }}</span>
+          <span class="nav-label">{{ item.label }}</span>
+          <span
+            v-if="item.to === '/settings' && updateStore.info?.available"
+            class="nav-update-badge"
+            title="有新版本可用"
+          >新</span>
         </RouterLink>
       </nav>
 
       <div class="sidebar-foot">
         <span class="dot" />
-        <span>v{{ appStore.info?.version ?? "0.1.0" }} · 开发预览版</span>
+        <span>v{{ appStore.info?.version ?? "0.1.0" }} · 预览版</span>
       </div>
     </aside>
 

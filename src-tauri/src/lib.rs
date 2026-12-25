@@ -39,6 +39,9 @@ pub fn run() {
             commands::get_chapter_content,
             commands::update_read_progress,
             commands::delete_book,
+            commands::check_update,
+            commands::install_update,
+            commands::set_window_theme,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

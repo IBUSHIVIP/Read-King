@@ -4,9 +4,14 @@ use crate::db::{
 };
 use crate::engine::{self, BookInfo, SearchBook, TocChapter};
 use crate::source::parse_sources;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::fs::File;
+use std::io::{Read, Write};
+use std::path::Path;
 use std::sync::Arc;
-use tauri::{AppHandle, Manager, State};
+use std::time::{Duration, Instant};
+use tauri::{AppHandle, Emitter, Manager, State, Theme};
 
 /// 共享应用状态：目前只有数据库句柄。
 pub struct AppState {
@@ -21,6 +26,7 @@ pub struct AppInfo {
     pub data_dir: String,
     pub db_path: String,
     pub schema_version: i64,
+    pub build_commit: String,
 }
 
 fn db_err(err: impl std::fmt::Display) -> String {
@@ -41,6 +47,7 @@ pub fn app_info(app: AppHandle, state: State<'_, AppState>) -> Result<AppInfo, S
         data_dir,
         db_path: state.db.path.to_string_lossy().to_string(),
         schema_version,
+        build_commit: BUILD_COMMIT.to_string(),
     })
 }
 
@@ -411,4 +418,391 @@ pub fn update_read_progress(
 #[tauri::command]
 pub fn delete_book(state: State<'_, AppState>, book_id: i64) -> Result<bool, String> {
     state.db.delete_book(book_id).map_err(db_err)
+}
+
+// ---------------------------------------------------------------------------
+// 应用内更新 / 窗口标题栏主题
+// ---------------------------------------------------------------------------
+
+const RELEASE_MANIFEST_URL: &str =
+    "https://github.com/IBUSHIVIP/Read-King/releases/download/latest/latest.json";
+const BUILD_COMMIT: &str = env!("READKING_BUILD_COMMIT");
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RemoteManifest {
+    #[serde(default)]
+    version: String,
+    #[serde(default)]
+    commit: String,
+    #[serde(default)]
+    published_at: String,
+    #[serde(default)]
+    exe_url: String,
+    #[serde(default)]
+    exe_size: u64,
+    #[serde(default)]
+    exe_sha256: String,
+    #[serde(default)]
+    notes: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateInfo {
+    pub available: bool,
+    pub current_version: String,
+    pub current_commit: String,
+    pub latest_version: String,
+    pub latest_commit: String,
+    pub published_at: String,
+    pub notes: String,
+    pub download_url: String,
+    pub size: u64,
+    pub sha256: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct UpdateProgress {
+    downloaded: u64,
+    total: u64,
+    percent: u32,
+}
+
+/// 读取 GitHub Release 里的 latest.json，与本机编译时写入的 Git 提交号比较。
+#[tauri::command(async)]
+pub fn check_update(app: AppHandle) -> Result<UpdateInfo, String> {
+    let client = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(20))
+        .user_agent("ReadKing-Updater")
+        .build()
+        .map_err(|e| format!("初始化更新客户端失败：{e}"))?;
+    let resp = client
+        .get(RELEASE_MANIFEST_URL)
+        .header("Cache-Control", "no-cache")
+        .header("Pragma", "no-cache")
+        .send()
+        .map_err(|e| format!("无法连接 GitHub 更新服务：{e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!(
+            "获取更新信息失败（HTTP {}）",
+            resp.status().as_u16()
+        ));
+    }
+    let text = resp
+        .text()
+        .map_err(|e| format!("读取更新清单失败：{e}"))?;
+    let manifest: RemoteManifest =
+        serde_json::from_str(&text).map_err(|e| format!("更新清单格式错误：{e}"))?;
+    if manifest.commit.trim().is_empty() || manifest.exe_url.trim().is_empty() {
+        return Err("更新清单缺少构建信息".to_string());
+    }
+    let current_version = app.package_info().version.to_string();
+    let current_commit = BUILD_COMMIT.to_string();
+    let available = manifest.commit != current_commit;
+    Ok(UpdateInfo {
+        available,
+        current_version,
+        current_commit,
+        latest_version: if manifest.version.trim().is_empty() {
+            "开发预览版".to_string()
+        } else {
+            manifest.version
+        },
+        latest_commit: manifest.commit,
+        published_at: manifest.published_at,
+        notes: manifest.notes,
+        download_url: manifest.exe_url,
+        size: manifest.exe_size,
+        sha256: manifest.exe_sha256,
+    })
+}
+
+fn sha256_file(path: &Path) -> Result<String, String> {
+    let mut file = File::open(path).map_err(|e| format!("读取更新文件失败：{e}"))?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = file
+            .read(&mut buf)
+            .map_err(|e| format!("读取更新文件失败：{e}"))?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(format!("{:x}", hasher.finalize()))
+}
+
+const UPDATE_HELPER_SCRIPT: &str = r#"param([int]$OldPid, [string]$UpdatePath, [string]$TargetPath)
+$ErrorActionPreference = 'SilentlyContinue'
+for ($i = 0; $i -lt 80; $i++) {
+  if (-not (Get-Process -Id $OldPid -ErrorAction SilentlyContinue)) { break }
+  Start-Sleep -Milliseconds 250
+}
+Start-Sleep -Milliseconds 600
+$backup = $TargetPath + '.old'
+if (Test-Path -LiteralPath $backup) { Remove-Item -LiteralPath $backup -Force }
+for ($i = 0; $i -lt 25; $i++) {
+  try {
+    if (Test-Path -LiteralPath $TargetPath) {
+      Rename-Item -LiteralPath $TargetPath -NewName ((Split-Path -Leaf $TargetPath) + '.old') -Force
+    }
+    Move-Item -LiteralPath $UpdatePath -Destination $TargetPath -Force
+    break
+  } catch {
+    Start-Sleep -Milliseconds 300
+  }
+}
+Start-Process -FilePath $TargetPath
+Start-Sleep -Seconds 2
+Remove-Item -LiteralPath $backup -Force
+Remove-Item -LiteralPath $PSCommandPath -Force
+"#;
+
+/// 下载最新构建到当前程序目录，校验后在退出时自动替换并重启。
+#[tauri::command(async)]
+pub fn install_update(
+    app: AppHandle,
+    url: String,
+    sha256: Option<String>,
+    size: Option<u64>,
+) -> Result<bool, String> {
+    if cfg!(debug_assertions) {
+        return Err("开发模式下不执行自动更新，请使用 Release 版本".to_string());
+    }
+    if !url.starts_with("https://github.com/IBUSHIVIP/Read-King/releases/download/") {
+        return Err("更新地址不受信任".to_string());
+    }
+    let current_exe = std::env::current_exe().map_err(|e| format!("获取程序路径失败：{e}"))?;
+    let target_dir = current_exe
+        .parent()
+        .ok_or_else(|| "无法确定程序所在目录".to_string())?;
+    let update_path = target_dir.join("Read.King.update.exe");
+    let _ = std::fs::remove_file(&update_path);
+
+    let client = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(300))
+        .user_agent("ReadKing-Updater")
+        .build()
+        .map_err(|e| format!("初始化下载客户端失败：{e}"))?;
+    let mut resp = client
+        .get(&url)
+        .send()
+        .map_err(|e| format!("下载更新失败：{e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("下载更新失败（HTTP {}）", resp.status().as_u16()));
+    }
+    let total = size
+        .filter(|v| *v > 0)
+        .unwrap_or_else(|| resp.content_length().unwrap_or(0));
+    let mut file = File::create(&update_path).map_err(|e| {
+        format!("当前程序所在目录不可写，无法自动更新（{e}）。请将软件移到可写目录后重试")
+    })?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    let mut downloaded: u64 = 0;
+    let mut last_emit = Instant::now();
+    loop {
+        let n = resp
+            .read(&mut buf)
+            .map_err(|e| format!("下载更新中断：{e}"))?;
+        if n == 0 {
+            break;
+        }
+        file.write_all(&buf[..n])
+            .map_err(|e| format!("写入更新文件失败：{e}"))?;
+        hasher.update(&buf[..n]);
+        downloaded += n as u64;
+        if last_emit.elapsed() >= Duration::from_millis(120) {
+            last_emit = Instant::now();
+            let percent = if total > 0 {
+                ((downloaded.min(total) * 100) / total) as u32
+            } else {
+                0
+            };
+            let _ = app.emit(
+                "update-progress",
+                UpdateProgress {
+                    downloaded,
+                    total,
+                    percent,
+                },
+            );
+        }
+    }
+    file.flush().ok();
+    drop(file);
+
+    let cleanup = |path: &Path| {
+        let _ = std::fs::remove_file(path);
+    };
+    if downloaded < 1024 * 1024 {
+        cleanup(&update_path);
+        return Err("下载的更新文件异常（体积过小）".to_string());
+    }
+    if let Some(expected) = size.filter(|v| *v > 0) {
+        if downloaded != expected {
+            cleanup(&update_path);
+            return Err(format!(
+                "更新文件大小不一致（期望 {expected}，实际 {downloaded}）"
+            ));
+        }
+    }
+    let actual_hash = match sha256_file(&update_path) {
+        Ok(h) => h,
+        Err(e) => {
+            cleanup(&update_path);
+            return Err(e);
+        }
+    };
+    if let Some(expected) = sha256.filter(|s| !s.trim().is_empty()) {
+        if !actual_hash.eq_ignore_ascii_case(expected.trim()) {
+            cleanup(&update_path);
+            return Err("更新文件校验失败（SHA-256 不匹配）".to_string());
+        }
+    } else if actual_hash != format!("{:x}", hasher.finalize()) {
+        cleanup(&update_path);
+        return Err("更新文件写入校验失败".to_string());
+    }
+    let mut header = [0u8; 2];
+    if File::open(&update_path)
+        .and_then(|mut f| f.read_exact(&mut header))
+        .is_err()
+        || &header != b"MZ"
+    {
+        cleanup(&update_path);
+        return Err("下载的不是有效的 Windows 可执行文件".to_string());
+    }
+
+    let helper_path = std::env::temp_dir().join("readking_update_helper.ps1");
+    std::fs::write(&helper_path, UPDATE_HELPER_SCRIPT)
+        .map_err(|e| format!("写入更新脚本失败：{e}"))?;
+    let pid = std::process::id().to_string();
+    let mut cmd = std::process::Command::new("powershell.exe");
+    cmd.args([
+        "-NoProfile",
+        "-WindowStyle",
+        "Hidden",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        helper_path.to_string_lossy().as_ref(),
+        "-OldPid",
+        &pid,
+        "-UpdatePath",
+        update_path.to_string_lossy().as_ref(),
+        "-TargetPath",
+        current_exe.to_string_lossy().as_ref(),
+    ]);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x08000000);
+    }
+    if let Err(e) = cmd.spawn() {
+        cleanup(&update_path);
+        cleanup(&helper_path);
+        return Err(format!("启动更新程序失败：{e}"));
+    }
+
+    let app_handle = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(1800));
+        app_handle.exit(0);
+    });
+    Ok(true)
+}
+
+/// Windows 原生标题栏明暗切换的兜底：直接写 DWM 属性并重绘非客户区。
+#[cfg(windows)]
+fn apply_windows_titlebar(raw_hwnd: isize, dark: bool) {
+    use std::ffi::c_void;
+
+    #[link(name = "dwmapi")]
+    unsafe extern "system" {
+        fn DwmSetWindowAttribute(hwnd: isize, attr: u32, pv: *const c_void, cb: u32) -> i32;
+    }
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn SendMessageW(hwnd: isize, msg: u32, wparam: usize, lparam: isize) -> isize;
+        fn GetActiveWindow() -> isize;
+        fn SetWindowPos(
+            hwnd: isize,
+            after: isize,
+            x: i32,
+            y: i32,
+            cx: i32,
+            cy: i32,
+            flags: u32,
+        ) -> i32;
+    }
+
+    let value: i32 = if dark { 1 } else { 0 };
+    unsafe {
+        // Windows 10 20H1+ / Windows 11 使用 20，旧版本回退到 19。
+        let hr = DwmSetWindowAttribute(
+            raw_hwnd,
+            20,
+            &value as *const i32 as *const c_void,
+            std::mem::size_of::<i32>() as u32,
+        );
+        if hr != 0 {
+            DwmSetWindowAttribute(
+                raw_hwnd,
+                19,
+                &value as *const i32 as *const c_void,
+                std::mem::size_of::<i32>() as u32,
+            );
+        }
+        // 触发标题栏重绘（WM_NCACTIVATE = 0x0086）。
+        let active = GetActiveWindow() == raw_hwnd;
+        if active {
+            SendMessageW(raw_hwnd, 0x0086, 0, 0);
+            SendMessageW(raw_hwnd, 0x0086, 1, 0);
+        } else {
+            SendMessageW(raw_hwnd, 0x0086, 1, 0);
+            SendMessageW(raw_hwnd, 0x0086, 0, 0);
+        }
+        // SWP_NOSIZE | SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED
+        SetWindowPos(raw_hwnd, 0, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0004 | 0x0010 | 0x0020);
+    }
+}
+
+/// 切换原生窗口标题栏的明暗主题（system 跟随系统）。
+#[tauri::command]
+pub fn set_window_theme(app: AppHandle, mode: String) -> Result<(), String> {
+    let is_system = mode != "dark" && mode != "light";
+    let is_dark = mode == "dark";
+    let theme = match mode.as_str() {
+        "dark" => Some(Theme::Dark),
+        "light" => Some(Theme::Light),
+        _ => None,
+    };
+    if let Some(window) = app.get_webview_window("main") {
+        window
+            .set_theme(theme)
+            .map_err(|e| format!("设置窗口主题失败：{e}"))?;
+        #[cfg(windows)]
+        {
+            let hwnd = window
+                .hwnd()
+                .map_err(|e| format!("获取窗口句柄失败：{e}"))?;
+            let raw = hwnd.0 as isize;
+            let dark = if is_system {
+                // 跟随系统时由当前 WebView 是否处于深色模式推断
+                window
+                    .theme()
+                    .map(|t| matches!(t, Theme::Dark))
+                    .unwrap_or(false)
+            } else {
+                is_dark
+            };
+            apply_windows_titlebar(raw, dark);
+        }
+        #[cfg(not(windows))]
+        let _ = (is_system, is_dark);
+    }
+    Ok(())
 }
