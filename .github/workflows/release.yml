@@ -99,7 +99,7 @@ jobs:
           $sha = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant()
           $size = (Get-Item -LiteralPath $exe).Length
           $shortSha = $env:GITHUB_SHA.Substring(0, 7)
-          $subject = (git log -1 --pretty=%s | Out-String).Trim()
+          $subject = (git log -n 20 --pretty=%s | Where-Object { $_ -and $_ -notmatch '^ci:' } | Select-Object -First 1 | Out-String).Trim()
           if (-not $subject) { $subject = "Read King 自动构建更新" }
           $manifest = [ordered]@{
             version = $version
@@ -124,7 +124,7 @@ jobs:
           if ($tag -ne "latest") { exit 0 }
           $config = Get-Content -LiteralPath "src-tauri/tauri.conf.json" -Raw -Encoding UTF8 | ConvertFrom-Json
           $version = [string]$config.version
-          $subject = (git log -1 --pretty=%s | Out-String).Trim()
+          $subject = (git log -n 20 --pretty=%s | Where-Object { $_ -and $_ -notmatch '^ci:' } | Select-Object -First 1 | Out-String).Trim()
           if (-not $subject) { $subject = "Read King 自动构建更新" }
           $assets = gh release view $tag --json assets | ConvertFrom-Json
           foreach ($asset in $assets.assets) {

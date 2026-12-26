@@ -590,7 +590,6 @@ function Write-Result([string]$status, [string]$message) {
   } catch {}
 }
 
-$leaf = Split-Path -Leaf $TargetPath
 $backup = $TargetPath + '.old'
 
 # 1. 等待旧进程完全退出，避免文件仍被占用时静默失败。
