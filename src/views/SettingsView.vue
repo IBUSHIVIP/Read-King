@@ -94,8 +94,8 @@ const statusMeta: Record<Status, { label: string; cls: string }> = {
           <div>
             <div class="setting-name">应用内更新</div>
             <div class="faint">
-              当前 v{{ appStore.info?.version ?? "0.1.0" }} · 构建
-              {{ shortSha(appStore.info?.buildCommit) }}。发现新构建后可一键下载并自动重启安装，无需手动到 GitHub 下载。
+              当前 v{{ appStore.info?.version ?? "0.1.1" }} · 构建
+              {{ shortSha(appStore.info?.buildCommit) }}。发现新版本后可一键下载并自动重启安装，无需手动到 GitHub 下载。
             </div>
           </div>
           <button
@@ -113,7 +113,9 @@ const statusMeta: Record<Status, { label: string; cls: string }> = {
               发现新版本
               <span class="tag accent">可更新</span>
             </div>
-            <span class="faint">最新构建 {{ shortSha(updateStore.info.latestCommit) }}</span>
+            <span class="faint">
+              最新 v{{ updateStore.info.latestVersion }} · 构建 {{ shortSha(updateStore.info.latestCommit) }}
+            </span>
           </div>
           <p class="update-notes">
             {{ updateStore.info.notes || "GitHub 上已有新的构建版本，建议下载并安装更新。" }}
@@ -133,7 +135,7 @@ const statusMeta: Record<Status, { label: string; cls: string }> = {
           </div>
           <div v-else class="update-actions">
             <button class="btn btn-primary" @click="updateStore.install()">立即下载并安装</button>
-            <span class="faint">下载完成后自动校验并替换当前程序，随后自动重启</span>
+            <span class="faint">下载完成后自动校验并替换当前运行的这个程序文件，随后自动重启</span>
           </div>
         </div>
         <div
@@ -141,11 +143,11 @@ const statusMeta: Record<Status, { label: string; cls: string }> = {
           class="update-panel update-ok"
         >
           <span class="tag ok">已是最新</span>
-          <span class="faint">当前构建 {{ shortSha(updateStore.info.currentCommit) }} 已是最新版本。</span>
+          <span class="faint">当前 v{{ appStore.info?.version ?? "0.1.1" }} · 构建 {{ shortSha(updateStore.info.currentCommit) }} 已是最新版本。</span>
         </div>
         <div v-if="updateStore.error" class="update-error">{{ updateStore.error }}</div>
         <div class="faint update-tip">
-          更新包来自 GitHub Release，并会校验 SHA-256；书架、书源与阅读进度均保存在本机，更新不会影响数据。
+          更新包来自 GitHub Release，并会校验 SHA-256；更新只替换当前正在运行的程序文件（见下方「程序位置」），不会修改其他副本或快捷方式。书架、书源与阅读进度均保存在本机，更新不会影响数据。
         </div>
       </div>
 
@@ -153,7 +155,9 @@ const statusMeta: Record<Status, { label: string; cls: string }> = {
         <div class="section-title">数据与存储</div>
         <dl class="kv">
           <dt>应用版本</dt>
-          <dd>v{{ appStore.info?.version ?? "0.1.0" }}</dd>
+          <dd>v{{ appStore.info?.version ?? "0.1.1" }}</dd>
+          <dt>程序位置</dt>
+          <dd class="selectable">{{ appStore.info?.exePath || "—" }}</dd>
           <dt>数据目录</dt>
           <dd class="selectable">{{ appStore.info?.dataDir || "—" }}</dd>
           <dt>数据库文件</dt>

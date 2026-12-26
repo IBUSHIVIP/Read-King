@@ -27,6 +27,7 @@ pub struct AppInfo {
     pub db_path: String,
     pub schema_version: i64,
     pub build_commit: String,
+    pub exe_path: String,
 }
 
 fn db_err(err: impl std::fmt::Display) -> String {
@@ -48,6 +49,9 @@ pub fn app_info(app: AppHandle, state: State<'_, AppState>) -> Result<AppInfo, S
         db_path: state.db.path.to_string_lossy().to_string(),
         schema_version,
         build_commit: BUILD_COMMIT.to_string(),
+        exe_path: std::env::current_exe()
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_default(),
     })
 }
 
@@ -500,7 +504,9 @@ pub fn check_update(app: AppHandle) -> Result<UpdateInfo, String> {
     }
     let current_version = app.package_info().version.to_string();
     let current_commit = BUILD_COMMIT.to_string();
-    let available = manifest.commit != current_commit;
+    let version_changed =
+        !manifest.version.trim().is_empty() && manifest.version.trim() != current_version;
+    let available = manifest.commit != current_commit || version_changed;
     Ok(UpdateInfo {
         available,
         current_version,
@@ -535,30 +541,135 @@ fn sha256_file(path: &Path) -> Result<String, String> {
     Ok(format!("{:x}", hasher.finalize()))
 }
 
-const UPDATE_HELPER_SCRIPT: &str = r#"param([int]$OldPid, [string]$UpdatePath, [string]$TargetPath)
-$ErrorActionPreference = 'SilentlyContinue'
-for ($i = 0; $i -lt 80; $i++) {
-  if (-not (Get-Process -Id $OldPid -ErrorAction SilentlyContinue)) { break }
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateResult {
+    pub status: String,
+    pub message: String,
+}
+
+/// 读取并清除上一次更新 helper 留下的结果（成功或失败），供启动时提示。
+#[tauri::command]
+pub fn take_update_result() -> Result<Option<UpdateResult>, String> {
+    let path = std::env::temp_dir().join("readking_update_result.json");
+    let meta = match std::fs::metadata(&path) {
+        Ok(meta) => meta,
+        Err(_) => return Ok(None),
+    };
+    let fresh = meta
+        .modified()
+        .ok()
+        .and_then(|time| time.elapsed().ok())
+        .map(|elapsed| elapsed.as_secs() <= 3600)
+        .unwrap_or(false);
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(_) => return Ok(None),
+    };
+    let _ = std::fs::remove_file(&path);
+    if !fresh {
+        return Ok(None);
+    }
+    let trimmed = text.trim_start_matches('\u{feff}').trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    serde_json::from_str::<UpdateResult>(trimmed)
+        .map(Some)
+        .map_err(|err| format!("读取更新结果失败：{err}"))
+}
+
+const UPDATE_HELPER_SCRIPT: &str = r#"param([int]$OldPid, [string]$UpdatePath, [string]$TargetPath, [string]$ResultPath)
+$ErrorActionPreference = 'Stop'
+
+function Write-Result([string]$status, [string]$message) {
+  try {
+    $payload = @{ status = $status; message = $message } | ConvertTo-Json -Compress
+    $utf8 = New-Object System.Text.UTF8Encoding($false)
+    [System.IO.File]::WriteAllText($ResultPath, $payload, $utf8)
+  } catch {}
+}
+
+$leaf = Split-Path -Leaf $TargetPath
+$backup = $TargetPath + '.old'
+
+# 1. 等待旧进程完全退出，避免文件仍被占用时静默失败。
+$exited = $false
+for ($i = 0; $i -lt 120; $i++) {
+  if (-not (Get-Process -Id $OldPid -ErrorAction SilentlyContinue)) { $exited = $true; break }
   Start-Sleep -Milliseconds 250
 }
-Start-Sleep -Milliseconds 600
-$backup = $TargetPath + '.old'
-if (Test-Path -LiteralPath $backup) { Remove-Item -LiteralPath $backup -Force }
-for ($i = 0; $i -lt 25; $i++) {
+if (-not $exited) {
+  Write-Result 'failed' '旧版本进程未在 30 秒内退出，更新已取消，请关闭软件后重试'
+  Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue
+  exit 1
+}
+Start-Sleep -Milliseconds 800
+
+# 2. 使用原子替换，失败时保留旧程序并重试。
+$replaced = $false
+$reason = ''
+for ($i = 0; $i -lt 40; $i++) {
   try {
-    if (Test-Path -LiteralPath $TargetPath) {
-      Rename-Item -LiteralPath $TargetPath -NewName ((Split-Path -Leaf $TargetPath) + '.old') -Force
+    if (Test-Path -LiteralPath $backup) {
+      Remove-Item -LiteralPath $backup -Force -ErrorAction Stop
     }
-    Move-Item -LiteralPath $UpdatePath -Destination $TargetPath -Force
+    if (Test-Path -LiteralPath $TargetPath) {
+      [System.IO.File]::Replace($UpdatePath, $TargetPath, $backup, $true)
+    } else {
+      [System.IO.File]::Move($UpdatePath, $TargetPath)
+    }
+    $replaced = $true
     break
   } catch {
+    $reason = $_.Exception.Message
     Start-Sleep -Milliseconds 300
   }
 }
-Start-Process -FilePath $TargetPath
+
+if (-not $replaced -or -not (Test-Path -LiteralPath $TargetPath) -or (Test-Path -LiteralPath $UpdatePath)) {
+  $msg = if ($reason) { $reason } else { '替换程序文件失败' }
+  Write-Result 'failed' "更新替换失败，已保留旧版本：$msg"
+  if (Test-Path -LiteralPath $TargetPath) {
+    Start-Process -FilePath $TargetPath -ErrorAction SilentlyContinue
+  }
+  Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue
+  exit 1
+}
+
+# 3. 启动新版本；若启动失败则回滚到旧版本。
+try {
+  Start-Process -FilePath $TargetPath -ErrorAction Stop
+} catch {
+  $startError = $_.Exception.Message
+  $restored = $false
+  try {
+    if (Test-Path -LiteralPath $TargetPath) {
+      Remove-Item -LiteralPath $TargetPath -Force -ErrorAction Stop
+    }
+    if (Test-Path -LiteralPath $backup) {
+      Move-Item -LiteralPath $backup -Destination $TargetPath -Force -ErrorAction Stop
+    }
+    $restored = Test-Path -LiteralPath $TargetPath
+  } catch {}
+  if ($restored) {
+    Write-Result 'failed' "新版本启动失败，已恢复旧版本：$startError"
+    try { Start-Process -FilePath $TargetPath -ErrorAction Stop } catch {}
+  } else {
+    Write-Result 'failed' "新版本启动失败，且未能恢复旧版本（旧版本备份：$backup）：$startError"
+  }
+  Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue
+  exit 1
+}
+
+Write-Result 'success' ''
 Start-Sleep -Seconds 2
-Remove-Item -LiteralPath $backup -Force
-Remove-Item -LiteralPath $PSCommandPath -Force
+# 确认新文件仍在后才清理备份与残留更新包。
+if (Test-Path -LiteralPath $TargetPath) {
+  if (Test-Path -LiteralPath $backup) { Remove-Item -LiteralPath $backup -Force -ErrorAction SilentlyContinue }
+  if (Test-Path -LiteralPath $UpdatePath) { Remove-Item -LiteralPath $UpdatePath -Force -ErrorAction SilentlyContinue }
+}
+Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue
 "#;
 
 /// 下载最新构建到当前程序目录，校验后在退出时自动替换并重启。
@@ -677,7 +788,11 @@ pub fn install_update(
     }
 
     let helper_path = std::env::temp_dir().join("readking_update_helper.ps1");
-    std::fs::write(&helper_path, UPDATE_HELPER_SCRIPT)
+    let result_path = std::env::temp_dir().join("readking_update_result.json");
+    let _ = std::fs::remove_file(&result_path);
+    // Windows PowerShell 5.1 会把不带 BOM 的脚本按系统 ANSI 代码页读取，
+    // 脚本内的中文提示会因此解析失败；写入时加上 UTF-8 BOM。
+    std::fs::write(&helper_path, format!("\u{feff}{UPDATE_HELPER_SCRIPT}"))
         .map_err(|e| format!("写入更新脚本失败：{e}"))?;
     let pid = std::process::id().to_string();
     let mut cmd = std::process::Command::new("powershell.exe");
@@ -695,6 +810,8 @@ pub fn install_update(
         update_path.to_string_lossy().as_ref(),
         "-TargetPath",
         current_exe.to_string_lossy().as_ref(),
+        "-ResultPath",
+        result_path.to_string_lossy().as_ref(),
     ]);
     #[cfg(windows)]
     {

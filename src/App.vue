@@ -2,6 +2,8 @@
 import { onMounted } from "vue";
 import { RouterLink, RouterView } from "vue-router";
 import ToastHost from "./components/ToastHost.vue";
+import { api } from "./api";
+import { toast } from "./composables/toast";
 import { appStore } from "./store";
 import { initTheme } from "./theme";
 import { updateStore } from "./updates";
@@ -9,6 +11,18 @@ import { updateStore } from "./updates";
 onMounted(async () => {
   await appStore.init();
   await initTheme();
+  try {
+    const result = await api.takeUpdateResult();
+    if (result?.status === "failed") {
+      toast(
+        `上次应用内更新未完成：${result.message || "请重新尝试更新"}`,
+        "warning",
+        8000
+      );
+    }
+  } catch (err) {
+    console.warn("读取更新结果失败", err);
+  }
   // 启动后静默检查是否有新构建，有更新时在「设置」导航上显示提示
   void updateStore.check(true);
 });
@@ -75,7 +89,7 @@ const navItems = [
 
       <div class="sidebar-foot">
         <span class="dot" />
-        <span>v{{ appStore.info?.version ?? "0.1.0" }} · 预览版</span>
+        <span>v{{ appStore.info?.version ?? "0.1.1" }} · 预览版</span>
       </div>
     </aside>
 

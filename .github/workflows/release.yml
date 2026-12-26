@@ -60,7 +60,7 @@ jobs:
 
             **说明**
             - 推送到 `main` 分支会自动更新本「最新构建」预发布条目；推送 `v*` 标签会生成正式版本。
-            - 当前为 v0.1.0 开发预览版：已支持 Legado 书源 JSON 直接导入即用（书源管理 → 导入书源，选择如 `662.json`），多书源并发搜索、书籍详情、目录、正文阅读、书架与阅读进度、主题切换均已可用。
+            - 当前为 v0.1.1 开发预览版：修复应用内更新后仍可能启动旧版程序的问题——更新改为等待旧进程退出后原子替换并重试，失败会回滚保留旧版并在下次启动时提示原因；设置页新增「程序位置」显示当前运行 exe；版本号升级到 0.1.1，界面与 Windows 文件属性可直接看到变化。已支持 Legado 书源 JSON 直接导入即用（书源管理 → 导入书源，选择如 `662.json`），多书源并发搜索、书籍详情、目录、正文阅读、书架与阅读进度、主题切换均已可用。
             - 书源规则兼容 HTML/CSS 选择器、XPath 常用子集（`//`、`@xpath:`、属性/文本谓词、`following-sibling::`、`/text()`、`/@attr`、`/html()` 等）、JSONPath、`@js:` / `<js>`、`{{}}` 模板、`##正则##替换`、POST/URL 选项等；暂不支持 XPath 高级语法、`java.getElements/setContent` DOM 脚本、AES/DESede 加密正文、loginUrl 登录与发现页，部分第三方书源站点本身也已失效。
             - 界面优化：左侧导航栏颜色随主题（浅色/深色/跟随系统）自动切换；删除书籍与书源时弹出确认窗口，确认后才执行删除。
             - 新增「换源」：书籍详情页（包括加载失败页）点击「换源」，并行搜索已启用书源并过滤同名/同作者候选；切换到可用书源后可正常查看详情、目录与正文，书架书籍换源会尽量保留阅读进度。
@@ -99,6 +99,8 @@ jobs:
           $sha = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant()
           $size = (Get-Item -LiteralPath $exe).Length
           $shortSha = $env:GITHUB_SHA.Substring(0, 7)
+          $subject = (git log -1 --pretty=%s | Out-String).Trim()
+          if (-not $subject) { $subject = "Read King 自动构建更新" }
           $manifest = [ordered]@{
             version = $version
             commit = $env:GITHUB_SHA
@@ -107,7 +109,7 @@ jobs:
             exeUrl = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/$tag/Read.King.exe"
             exeSize = $size
             exeSha256 = $sha
-            notes = "最新构建 $shortSha：应用内自动更新、统一圆角矩形界面、全新 SVG 应用图标与窗口标题栏主题适配。"
+            notes = "最新构建 $shortSha：$subject"
           }
           $manifest | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath "latest.json" -Encoding UTF8
           gh release upload $tag latest.json --clobber

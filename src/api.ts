@@ -7,6 +7,12 @@ export interface AppInfo {
   dbPath: string;
   schemaVersion: number;
   buildCommit: string;
+  exePath: string;
+}
+
+export interface UpdateResult {
+  status: "success" | "failed" | string;
+  message: string;
 }
 
 export interface UpdateInfo {
@@ -139,6 +145,7 @@ export const api = {
       sha256: sha256 ?? null,
       size: size ?? null,
     }),
+  takeUpdateResult: () => invoke<UpdateResult | null>("take_update_result"),
   setWindowTheme: (mode: "light" | "dark" | "system") =>
     invoke<void>("set_window_theme", { mode }),
   listBookSources: () => invoke<BookSourceSummary[]>("list_book_sources"),

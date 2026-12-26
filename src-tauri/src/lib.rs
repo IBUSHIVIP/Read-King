@@ -41,6 +41,7 @@ pub fn run() {
             commands::delete_book,
             commands::check_update,
             commands::install_update,
+            commands::take_update_result,
             commands::set_window_theme,
         ])
         .run(tauri::generate_context!())
