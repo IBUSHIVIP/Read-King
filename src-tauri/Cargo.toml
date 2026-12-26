@@ -1,6 +1,6 @@
 [package]
 name = "read-king"
-version = "0.1.1"
+version = "0.2.0"
 description = "Read King —— 基于 Tauri v2 + Rust + Vue 3 的本地小说阅读器"
 authors = ["Read King"]
 edition = "2024"
@@ -32,6 +32,9 @@ boa_engine = "0.22.0"
 reqwest = { version = "0.13.5", default-features = false, features = ["blocking", "native-tls", "gzip", "brotli", "deflate", "cookies"] }
 ego-tree = "0.11"
 sha2 = "0.10"
+
+[target.'cfg(windows)'.dependencies]
+winreg = "0.56"
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
 [profile.release]

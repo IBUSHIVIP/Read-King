@@ -39,7 +39,7 @@ pub fn app_info(app: AppHandle, state: State<'_, AppState>) -> Result<AppInfo, S
     let data_dir = app
         .path()
         .app_data_dir()
-        .map(|p| p.to_string_lossy().to_string())
+        .map(|path| crate::storage::clean_path(path).to_string_lossy().to_string())
         .unwrap_or_default();
     let schema_version = state.db.schema_version().map_err(db_err)?;
     Ok(AppInfo {
@@ -73,6 +73,77 @@ pub fn get_setting(state: State<'_, AppState>, key: String) -> Result<Option<Str
 #[tauri::command]
 pub fn set_setting(state: State<'_, AppState>, key: String, value: String) -> Result<(), String> {
     state.db.set_setting(&key, &value).map_err(db_err)
+}
+
+// ---------------------------------------------------------------------------
+// 开机自启动（与安装器共用 HKCU Run 下的 "Read King" 值）
+// ---------------------------------------------------------------------------
+
+const AUTOSTART_RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+const AUTOSTART_VALUE_NAME: &str = "Read King";
+
+/// 读取当前用户是否已开启开机自启动。
+#[tauri::command]
+pub fn get_autostart() -> Result<bool, String> {
+    #[cfg(windows)]
+    {
+        use winreg::enums::{HKEY_CURRENT_USER, KEY_READ};
+        use winreg::RegKey;
+        let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+        let run = match hkcu.open_subkey_with_flags(AUTOSTART_RUN_KEY, KEY_READ) {
+            Ok(key) => key,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(err) => return Err(format!("读取开机自启动设置失败：{err}")),
+        };
+        match run.get_value::<String, _>(AUTOSTART_VALUE_NAME) {
+            Ok(value) => Ok(!value.trim().is_empty()),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(err) => Err(format!("读取开机自启动设置失败：{err}")),
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        Ok(false)
+    }
+}
+
+/// 开启或关闭当前用户的开机自启动（写入 HKCU Run，指向当前正在运行的程序路径）。
+#[tauri::command]
+pub fn set_autostart(enabled: bool) -> Result<bool, String> {
+    #[cfg(windows)]
+    {
+        use winreg::enums::{HKEY_CURRENT_USER, KEY_READ, KEY_SET_VALUE};
+        use winreg::RegKey;
+        let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+        if enabled {
+            let exe = std::env::current_exe()
+                .map_err(|e| format!("获取程序路径失败：{e}"))?;
+            let command = format!("\"{}\"", exe.to_string_lossy());
+            let run = hkcu
+                .open_subkey_with_flags(AUTOSTART_RUN_KEY, KEY_READ | KEY_SET_VALUE)
+                .or_else(|_| hkcu.create_subkey(AUTOSTART_RUN_KEY).map(|(key, _)| key))
+                .map_err(|e| format!("写入开机自启动设置失败：{e}"))?;
+            run.set_value(AUTOSTART_VALUE_NAME, &command)
+                .map_err(|e| format!("写入开机自启动设置失败：{e}"))?;
+            Ok(true)
+        } else {
+            let run = match hkcu.open_subkey_with_flags(AUTOSTART_RUN_KEY, KEY_READ | KEY_SET_VALUE) {
+                Ok(key) => key,
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+                Err(err) => return Err(format!("读取开机自启动设置失败：{err}")),
+            };
+            match run.delete_value(AUTOSTART_VALUE_NAME) {
+                Ok(()) => Ok(false),
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
+                Err(err) => Err(format!("关闭开机自启动失败：{err}")),
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = enabled;
+        Err("开机自启动目前仅支持 Windows".to_string())
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -442,11 +513,11 @@ struct RemoteManifest {
     #[serde(default)]
     published_at: String,
     #[serde(default)]
-    exe_url: String,
+    installer_url: String,
     #[serde(default)]
-    exe_size: u64,
+    installer_size: u64,
     #[serde(default)]
-    exe_sha256: String,
+    installer_sha256: String,
     #[serde(default)]
     notes: String,
 }
@@ -499,8 +570,8 @@ pub fn check_update(app: AppHandle) -> Result<UpdateInfo, String> {
         .map_err(|e| format!("读取更新清单失败：{e}"))?;
     let manifest: RemoteManifest =
         serde_json::from_str(&text).map_err(|e| format!("更新清单格式错误：{e}"))?;
-    if manifest.commit.trim().is_empty() || manifest.exe_url.trim().is_empty() {
-        return Err("更新清单缺少构建信息".to_string());
+    if manifest.commit.trim().is_empty() || manifest.installer_url.trim().is_empty() {
+        return Err("更新清单缺少安装包信息，请到 GitHub Releases 手动下载最新安装包".to_string());
     }
     let current_version = app.package_info().version.to_string();
     let current_commit = BUILD_COMMIT.to_string();
@@ -519,9 +590,9 @@ pub fn check_update(app: AppHandle) -> Result<UpdateInfo, String> {
         latest_commit: manifest.commit,
         published_at: manifest.published_at,
         notes: manifest.notes,
-        download_url: manifest.exe_url,
-        size: manifest.exe_size,
-        sha256: manifest.exe_sha256,
+        download_url: manifest.installer_url,
+        size: manifest.installer_size,
+        sha256: manifest.installer_sha256,
     })
 }
 
@@ -548,10 +619,14 @@ pub struct UpdateResult {
     pub message: String,
 }
 
-/// 读取并清除上一次更新 helper 留下的结果（成功或失败），供启动时提示。
+/// 读取并清除上一次更新 helper 留在安装目录 `data` 文件夹中的结果（成功或失败），供启动时提示。
 #[tauri::command]
-pub fn take_update_result() -> Result<Option<UpdateResult>, String> {
-    let path = std::env::temp_dir().join("readking_update_result.json");
+pub fn take_update_result(app: AppHandle) -> Result<Option<UpdateResult>, String> {
+    let data_dir = match app.path().app_data_dir() {
+        Ok(path) => crate::storage::clean_path(path),
+        Err(_) => return Ok(None),
+    };
+    let path = data_dir.join("update_result.json");
     let meta = match std::fs::metadata(&path) {
         Ok(meta) => meta,
         Err(_) => return Ok(None),
@@ -579,7 +654,7 @@ pub fn take_update_result() -> Result<Option<UpdateResult>, String> {
         .map_err(|err| format!("读取更新结果失败：{err}"))
 }
 
-const UPDATE_HELPER_SCRIPT: &str = r#"param([int]$OldPid, [string]$UpdatePath, [string]$TargetPath, [string]$ResultPath)
+const UPDATE_HELPER_SCRIPT: &str = r#"param([int]$OldPid, [string]$InstallerPath, [string]$InstallDir, [string]$TargetExe, [string]$ResultPath)
 $ErrorActionPreference = 'Stop'
 
 function Write-Result([string]$status, [string]$message) {
@@ -590,9 +665,15 @@ function Write-Result([string]$status, [string]$message) {
   } catch {}
 }
 
-$backup = $TargetPath + '.old'
+function Start-OldApp {
+  try {
+    if (Test-Path -LiteralPath $TargetExe -PathType Leaf) {
+      Start-Process -FilePath $TargetExe -WorkingDirectory $InstallDir -ErrorAction SilentlyContinue
+    }
+  } catch {}
+}
 
-# 1. 等待旧进程完全退出，避免文件仍被占用时静默失败。
+# 1. 等待旧进程完全退出，避免安装程序覆盖文件时仍被占用。
 $exited = $false
 for ($i = 0; $i -lt 120; $i++) {
   if (-not (Get-Process -Id $OldPid -ErrorAction SilentlyContinue)) { $exited = $true; break }
@@ -605,73 +686,63 @@ if (-not $exited) {
 }
 Start-Sleep -Milliseconds 800
 
-# 2. 使用原子替换，失败时保留旧程序并重试。
-$replaced = $false
-$reason = ''
-for ($i = 0; $i -lt 40; $i++) {
-  try {
-    if (Test-Path -LiteralPath $backup) {
-      Remove-Item -LiteralPath $backup -Force -ErrorAction Stop
-    }
-    if (Test-Path -LiteralPath $TargetPath) {
-      [System.IO.File]::Replace($UpdatePath, $TargetPath, $backup, $true)
-    } else {
-      [System.IO.File]::Move($UpdatePath, $TargetPath)
-    }
-    $replaced = $true
-    break
-  } catch {
-    $reason = $_.Exception.Message
-    Start-Sleep -Milliseconds 300
-  }
-}
-
-if (-not $replaced -or -not (Test-Path -LiteralPath $TargetPath) -or (Test-Path -LiteralPath $UpdatePath)) {
-  $msg = if ($reason) { $reason } else { '替换程序文件失败' }
-  Write-Result 'failed' "更新替换失败，已保留旧版本：$msg"
-  if (Test-Path -LiteralPath $TargetPath) {
-    Start-Process -FilePath $TargetPath -ErrorAction SilentlyContinue
-  }
+if (-not (Test-Path -LiteralPath $InstallerPath -PathType Leaf)) {
+  Write-Result 'failed' '更新安装包已被移除，更新已取消，请重新检查更新'
+  Start-OldApp
   Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue
   exit 1
 }
 
-# 3. 启动新版本；若启动失败则回滚到旧版本。
+# 2. 静默运行官方 NSIS 安装包并覆盖原安装目录。
+#    /D= 必须是最后一个参数且不能加引号（路径中可以有空格），这是 NSIS 的硬性要求。
+$psi = New-Object System.Diagnostics.ProcessStartInfo
+$psi.FileName = $InstallerPath
+$psi.Arguments = "/S /UPDATE /D=$InstallDir"
+$psi.UseShellExecute = $false
+$psi.CreateNoWindow = $true
+$installer = $null
 try {
-  Start-Process -FilePath $TargetPath -ErrorAction Stop
+  $installer = [System.Diagnostics.Process]::Start($psi)
 } catch {
-  $startError = $_.Exception.Message
-  $restored = $false
-  try {
-    if (Test-Path -LiteralPath $TargetPath) {
-      Remove-Item -LiteralPath $TargetPath -Force -ErrorAction Stop
-    }
-    if (Test-Path -LiteralPath $backup) {
-      Move-Item -LiteralPath $backup -Destination $TargetPath -Force -ErrorAction Stop
-    }
-    $restored = Test-Path -LiteralPath $TargetPath
-  } catch {}
-  if ($restored) {
-    Write-Result 'failed' "新版本启动失败，已恢复旧版本：$startError"
-    try { Start-Process -FilePath $TargetPath -ErrorAction Stop } catch {}
-  } else {
-    Write-Result 'failed' "新版本启动失败，且未能恢复旧版本（旧版本备份：$backup）：$startError"
-  }
+  Write-Result 'failed' ('启动更新安装包失败：' + $_.Exception.Message)
+  Start-OldApp
+  Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue
+  exit 1
+}
+if (-not $installer.WaitForExit(180000)) {
+  try { $installer.Kill() } catch {}
+  Write-Result 'failed' '更新安装超时，请关闭软件后重新检查更新'
+  Start-OldApp
+  Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue
+  exit 1
+}
+$exitCode = $installer.ExitCode
+if ($exitCode -ne 0) {
+  Write-Result 'failed' ('更新安装失败（退出码 ' + $exitCode + '），请稍后重试或到 GitHub 下载安装包手动安装')
+  Start-OldApp
+  Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue
+  exit 1
+}
+if (-not (Test-Path -LiteralPath $TargetExe -PathType Leaf)) {
+  Write-Result 'failed' '更新安装完成但未找到新版本程序文件，请到 GitHub 下载安装包重新安装'
   Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue
   exit 1
 }
 
-Write-Result 'success' ''
-Start-Sleep -Seconds 2
-# 确认新文件仍在后才清理备份与残留更新包。
-if (Test-Path -LiteralPath $TargetPath) {
-  if (Test-Path -LiteralPath $backup) { Remove-Item -LiteralPath $backup -Force -ErrorAction SilentlyContinue }
-  if (Test-Path -LiteralPath $UpdatePath) { Remove-Item -LiteralPath $UpdatePath -Force -ErrorAction SilentlyContinue }
-}
+# 3. 记录更新结果、清理下载的安装包与脚本，然后启动新版本。
+Write-Result 'success' '已更新到最新版本'
+Remove-Item -LiteralPath $InstallerPath -Force -ErrorAction SilentlyContinue
+$updatesDir = Split-Path -Parent $InstallerPath
+try {
+  if ((Test-Path -LiteralPath $updatesDir) -and -not (Get-ChildItem -LiteralPath $updatesDir -Force -ErrorAction SilentlyContinue)) {
+    Remove-Item -LiteralPath $updatesDir -Force -ErrorAction SilentlyContinue
+  }
+} catch {}
 Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue
+Start-Process -FilePath $TargetExe -WorkingDirectory $InstallDir
 "#;
 
-/// 下载最新构建到当前程序目录，校验后在退出时自动替换并重启。
+/// 下载最新安装包到安装目录的 `data\updates`，校验后在退出时静默覆盖原安装目录并重启。
 #[tauri::command(async)]
 pub fn install_update(
     app: AppHandle,
@@ -686,10 +757,37 @@ pub fn install_update(
         return Err("更新地址不受信任".to_string());
     }
     let current_exe = std::env::current_exe().map_err(|e| format!("获取程序路径失败：{e}"))?;
-    let target_dir = current_exe
+    let install_dir = current_exe
         .parent()
-        .ok_or_else(|| "无法确定程序所在目录".to_string())?;
-    let update_path = target_dir.join("Read.King.update.exe");
+        .ok_or_else(|| "无法确定软件安装目录".to_string())?;
+    let data_dir = app
+        .path()
+        .app_data_dir()
+        .map(crate::storage::clean_path)
+        .map_err(|e| format!("无法确定数据目录：{e}"))?;
+    let updates_dir = data_dir.join("updates");
+    std::fs::create_dir_all(&updates_dir)
+        .map_err(|e| format!("无法创建更新目录（{}）：{e}", updates_dir.display()))?;
+
+    // 只接受纯文件名，防止更新地址中的路径片段影响写入位置。
+    let raw_name = url
+        .rsplit('/')
+        .next()
+        .unwrap_or("")
+        .split('?')
+        .next()
+        .unwrap_or("");
+    let installer_name = if raw_name.len() > 4
+        && raw_name.to_ascii_lowercase().ends_with(".exe")
+        && raw_name
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '-' | '_'))
+    {
+        raw_name.to_string()
+    } else {
+        "Read.King.setup.exe".to_string()
+    };
+    let update_path = updates_dir.join(&installer_name);
     let _ = std::fs::remove_file(&update_path);
 
     let client = reqwest::blocking::Client::builder()
@@ -708,7 +806,10 @@ pub fn install_update(
         .filter(|v| *v > 0)
         .unwrap_or_else(|| resp.content_length().unwrap_or(0));
     let mut file = File::create(&update_path).map_err(|e| {
-        format!("当前程序所在目录不可写，无法自动更新（{e}）。请将软件移到可写目录后重试")
+        format!(
+            "无法写入更新安装包（{}）：{e}。请确认软件安装目录可写后重试",
+            update_path.display()
+        )
     })?;
     let mut hasher = Sha256::new();
     let mut buf = [0u8; 64 * 1024];
@@ -783,11 +884,11 @@ pub fn install_update(
         || &header != b"MZ"
     {
         cleanup(&update_path);
-        return Err("下载的不是有效的 Windows 可执行文件".to_string());
+        return Err("下载的更新包不是有效的 Windows 安装程序".to_string());
     }
 
-    let helper_path = std::env::temp_dir().join("readking_update_helper.ps1");
-    let result_path = std::env::temp_dir().join("readking_update_result.json");
+    let helper_path = data_dir.join("readking_update_helper.ps1");
+    let result_path = data_dir.join("update_result.json");
     let _ = std::fs::remove_file(&result_path);
     // Windows PowerShell 5.1 会把不带 BOM 的脚本按系统 ANSI 代码页读取，
     // 脚本内的中文提示会因此解析失败；写入时加上 UTF-8 BOM。
@@ -805,9 +906,11 @@ pub fn install_update(
         helper_path.to_string_lossy().as_ref(),
         "-OldPid",
         &pid,
-        "-UpdatePath",
+        "-InstallerPath",
         update_path.to_string_lossy().as_ref(),
-        "-TargetPath",
+        "-InstallDir",
+        install_dir.to_string_lossy().as_ref(),
+        "-TargetExe",
         current_exe.to_string_lossy().as_ref(),
         "-ResultPath",
         result_path.to_string_lossy().as_ref(),

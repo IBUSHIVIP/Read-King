@@ -19,6 +19,8 @@ onMounted(async () => {
         "warning",
         8000
       );
+    } else if (result?.status === "success") {
+      toast(result.message || "已更新到最新版本", "success", 3500);
     }
   } catch (err) {
     console.warn("读取更新结果失败", err);

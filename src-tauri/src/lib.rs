@@ -2,6 +2,7 @@ mod commands;
 mod db;
 mod engine;
 mod source;
+mod storage;
 
 use commands::AppState;
 use db::Db;
@@ -13,8 +14,10 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .setup(|app| {
-            let data_dir = app.path().app_data_dir()?;
+            let data_dir = storage::clean_path(app.path().app_data_dir()?);
             std::fs::create_dir_all(&data_dir)?;
+            // 首次以安装版启动时，把旧版本留在 %APPDATA% 的数据库迁移到安装目录的 data 文件夹。
+            storage::migrate_legacy_data(&data_dir);
             let db_path = data_dir.join("readking.db");
             let db = Db::open(&db_path)?;
             app.manage(AppState { db: Arc::new(db) });
@@ -43,6 +46,8 @@ pub fn run() {
             commands::install_update,
             commands::take_update_result,
             commands::set_window_theme,
+            commands::get_autostart,
+            commands::set_autostart,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

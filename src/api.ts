@@ -146,6 +146,8 @@ export const api = {
       size: size ?? null,
     }),
   takeUpdateResult: () => invoke<UpdateResult | null>("take_update_result"),
+  getAutostart: () => invoke<boolean>("get_autostart"),
+  setAutostart: (enabled: boolean) => invoke<boolean>("set_autostart", { enabled }),
   setWindowTheme: (mode: "light" | "dark" | "system") =>
     invoke<void>("set_window_theme", { mode }),
   listBookSources: () => invoke<BookSourceSummary[]>("list_book_sources"),

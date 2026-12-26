@@ -1,7 +1,41 @@
 <script setup lang="ts">
+import { onMounted, ref } from "vue";
+import { api } from "../api";
+import { toast } from "../composables/toast";
 import { appStore } from "../store";
 import { setTheme, themeMode, type ThemeMode } from "../theme";
 import { updateStore } from "../updates";
+
+const autostart = ref(false);
+const autostartLoading = ref(true);
+const autostartSaving = ref(false);
+
+async function loadAutostart() {
+  autostartLoading.value = true;
+  try {
+    autostart.value = await api.getAutostart();
+  } catch (err) {
+    console.warn("读取开机自启动设置失败", err);
+  } finally {
+    autostartLoading.value = false;
+  }
+}
+
+async function toggleAutostart() {
+  if (autostartLoading.value || autostartSaving.value) return;
+  autostartSaving.value = true;
+  try {
+    const next = !autostart.value;
+    autostart.value = await api.setAutostart(next);
+    toast(next ? "已开启开机自动启动" : "已关闭开机自动启动", "success", 3000);
+  } catch (err) {
+    toast(`设置开机自启动失败：${String(err)}`, "warning", 5000);
+  } finally {
+    autostartSaving.value = false;
+  }
+}
+
+onMounted(loadAutostart);
 
 function shortSha(sha?: string | null) {
   if (!sha || sha === "unknown") return "未知";
@@ -94,8 +128,8 @@ const statusMeta: Record<Status, { label: string; cls: string }> = {
           <div>
             <div class="setting-name">应用内更新</div>
             <div class="faint">
-              当前 v{{ appStore.info?.version ?? "0.1.1" }} · 构建
-              {{ shortSha(appStore.info?.buildCommit) }}。发现新版本后可一键下载并自动重启安装，无需手动到 GitHub 下载。
+              当前 v{{ appStore.info?.version ?? "0.2.0" }} · 构建
+              {{ shortSha(appStore.info?.buildCommit) }}。发现新版本后可一键下载安装包并自动覆盖原安装目录，无需手动到 GitHub 下载。
             </div>
           </div>
           <button
@@ -135,7 +169,7 @@ const statusMeta: Record<Status, { label: string; cls: string }> = {
           </div>
           <div v-else class="update-actions">
             <button class="btn btn-primary" @click="updateStore.install()">立即下载并安装</button>
-            <span class="faint">下载完成后自动校验并替换当前运行的这个程序文件，随后自动重启</span>
+            <span class="faint">下载完成后自动校验并静默覆盖当前安装目录，随后自动重启</span>
           </div>
         </div>
         <div
@@ -143,11 +177,31 @@ const statusMeta: Record<Status, { label: string; cls: string }> = {
           class="update-panel update-ok"
         >
           <span class="tag ok">已是最新</span>
-          <span class="faint">当前 v{{ appStore.info?.version ?? "0.1.1" }} · 构建 {{ shortSha(updateStore.info.currentCommit) }} 已是最新版本。</span>
+          <span class="faint">当前 v{{ appStore.info?.version ?? "0.2.0" }} · 构建 {{ shortSha(updateStore.info.currentCommit) }} 已是最新版本。</span>
         </div>
         <div v-if="updateStore.error" class="update-error">{{ updateStore.error }}</div>
         <div class="faint update-tip">
-          更新包来自 GitHub Release，并会校验 SHA-256；更新只替换当前正在运行的程序文件（见下方「程序位置」），不会修改其他副本或快捷方式。书架、书源与阅读进度均保存在本机，更新不会影响数据。
+          更新包来自 GitHub Release 的官方安装包，并会校验 SHA-256；安装时只覆盖当前软件所在的安装目录（见下方「程序位置」），不会修改其他副本或快捷方式。书架、书源、阅读进度与缓存均保存在安装目录下的 data 文件夹中，更新不会影响数据。
+        </div>
+      </div>
+
+      <div class="card settings-card">
+        <div class="section-title">启动</div>
+        <div class="setting-row">
+          <div>
+            <div class="setting-name">开机自动启动</div>
+            <div class="faint">登录 Windows 后自动启动 Read King；安装时也可以选择，安装后可随时在这里开启或关闭</div>
+          </div>
+          <button
+            class="switch"
+            :class="{ 'is-on': autostart }"
+            :disabled="autostartLoading || autostartSaving"
+            :aria-pressed="autostart"
+            title="开机自动启动"
+            @click="toggleAutostart"
+          >
+            <span class="switch-dot" />
+          </button>
         </div>
       </div>
 
@@ -155,10 +209,10 @@ const statusMeta: Record<Status, { label: string; cls: string }> = {
         <div class="section-title">数据与存储</div>
         <dl class="kv">
           <dt>应用版本</dt>
-          <dd>v{{ appStore.info?.version ?? "0.1.1" }}</dd>
+          <dd>v{{ appStore.info?.version ?? "0.2.0" }}</dd>
           <dt>程序位置</dt>
           <dd class="selectable">{{ appStore.info?.exePath || "—" }}</dd>
-          <dt>数据目录</dt>
+          <dt>数据目录（安装目录内）</dt>
           <dd class="selectable">{{ appStore.info?.dataDir || "—" }}</dd>
           <dt>数据库文件</dt>
           <dd class="selectable">{{ appStore.info?.dbPath || "—" }}</dd>
@@ -199,6 +253,48 @@ const statusMeta: Record<Status, { label: string; cls: string }> = {
   font-size: 13.5px;
   font-weight: 600;
   margin-bottom: 3px;
+}
+
+.switch {
+  position: relative;
+  display: inline-block;
+  vertical-align: middle;
+  width: 34px;
+  height: 20px;
+  border-radius: 999px;
+  border: none;
+  padding: 0;
+  background: var(--bg-elev-2);
+  box-shadow: inset 0 0 0 1px var(--border);
+  cursor: pointer;
+  transition: background 0.16s ease;
+  flex-shrink: 0;
+}
+
+.switch:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.switch-dot {
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--text-3);
+  transition: transform 0.16s ease, background 0.16s ease;
+}
+
+.switch.is-on {
+  background: var(--accent);
+  box-shadow: none;
+}
+
+.switch.is-on .switch-dot {
+  transform: translateX(14px);
+  background: #fff;
 }
 
 .segmented {

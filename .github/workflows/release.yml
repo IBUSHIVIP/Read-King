@@ -53,37 +53,20 @@ jobs:
             Read King 自动构建产物（由 GitHub Actions 在推送时自动打包）。
 
             **下载**
-            - `Read.King_<版本>_x64-setup.exe`：Windows 安装包（NSIS，当前用户安装）
-            - `Read.King.exe`：免安装可执行文件，直接双击运行
+            - `Read.King_<版本>_x64-setup.exe`：Windows 安装包（NSIS，当前用户安装，可自选安装路径与是否开机自启动；不再发布免安装 exe）
 
-            注：GitHub 会把 Release 附件文件名中的空格显示为 `.`（下载后重命名为 `Read King.exe` 不影响使用）。
+            注：GitHub 会把 Release 附件文件名中的空格显示为 `.`，直接点击下载即可。
 
             **说明**
             - 推送到 `main` 分支会自动更新本「最新构建」预发布条目；推送 `v*` 标签会生成正式版本。
-            - 当前为 v0.1.1 开发预览版：修复应用内更新后仍可能启动旧版程序的问题——更新改为等待旧进程退出后原子替换并重试，失败会回滚保留旧版并在下次启动时提示原因；设置页新增「程序位置」显示当前运行 exe；版本号升级到 0.1.1，界面与 Windows 文件属性可直接看到变化。已支持 Legado 书源 JSON 直接导入即用（书源管理 → 导入书源，选择如 `662.json`），多书源并发搜索、书籍详情、目录、正文阅读、书架与阅读进度、主题切换均已可用。
-            - 书源规则兼容 HTML/CSS 选择器、XPath 常用子集（`//`、`@xpath:`、属性/文本谓词、`following-sibling::`、`/text()`、`/@attr`、`/html()` 等）、JSONPath、`@js:` / `<js>`、`{{}}` 模板、`##正则##替换`、POST/URL 选项等；暂不支持 XPath 高级语法、`java.getElements/setContent` DOM 脚本、AES/DESede 加密正文、loginUrl 登录与发现页，部分第三方书源站点本身也已失效。
-            - 界面优化：左侧导航栏颜色随主题（浅色/深色/跟随系统）自动切换；删除书籍与书源时弹出确认窗口，确认后才执行删除。
-            - 新增「换源」：书籍详情页（包括加载失败页）点击「换源」，并行搜索已启用书源并过滤同名/同作者候选；切换到可用书源后可正常查看详情、目录与正文，书架书籍换源会尽量保留阅读进度。
-            - 阅读页也可随时换源：工具栏点击「换源」，切换后自动定位到当前正在阅读的章节，阅读进度按章节序号保留。
-            - 浅色主题升级为清新薄荷绿配色（白色卡片 + 青绿主色 + 浅薄荷侧栏），深色主题保持原有暖色风格。
-            - 应用内更新：在「设置 → 软件更新」点击「检查更新」，发现新构建后可一键下载、校验、自动替换并重启，无需再手动到 GitHub 下载。
-            - 界面全面采用圆角矩形设计（侧栏、内容面板、卡片、按钮、输入框、弹窗与进度条），整体更柔和统一。
-            - 全新 SVG 应用图标：侧边栏品牌标识、窗口/任务栏图标、可执行文件图标与 favicon 全部替换为提供的 Read King 渐变书本图标。
-            - 窗口标题栏跟随主题：切换浅色 / 深色 / 跟随系统时，系统标题栏（软件名称所在的一行）同步切换明暗外观。
+            - 当前为 v0.2.0 安装版：仅提供真正的安装包，不再提供免安装版；安装时可自选安装目录，并选择是否开机自启动（安装后可在软件「设置 → 启动」中随时修改）。
+            - 书架数据库、WebView 缓存、更新下载的安装包与更新脚本全部保存在安装目录下的 `data` 文件夹；卸载时勾选「删除应用数据」即可一并清理。
+            - 应用内更新改为下载官方 NSIS 安装包并静默覆盖原安装目录，更新前校验大小与 SHA-256；旧版本 v0.1.x（包括免安装版）无法直接应用内升级到本版本，请先手动下载一次 v0.2.0 安装包，之后即可在软件内更新。
+            - 首次以 v0.2.0 启动时会自动把旧版本留在 `%APPDATA%\com.readking.desktop` 的数据库迁移到安装目录下的 `data` 文件夹，书架、书源与阅读进度不丢失。
+            - 已支持 Legado 书源 JSON 直接导入即用（书源管理 → 导入书源，选择如 `662.json`），多书源并发搜索、书籍详情、目录、正文阅读、书架与阅读进度、换源、主题切换、圆角 UI、SVG 图标与应用内更新均已可用。
             - 软件不内置任何书源与书籍内容，书源由用户自行导入。
           releaseDraft: false
           prerelease: ${{ !startsWith(github.ref, 'refs/tags/v') }}
-
-      - name: Upload standalone exe to release
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GH_REPO: ${{ github.repository }}
-        run: |
-          $tag = if ($env:GITHUB_REF -like "refs/tags/v*") { $env:GITHUB_REF_NAME } else { "latest" }
-          $exe = "src-tauri/target/release/Read King.exe"
-          if (-not (Test-Path -LiteralPath $exe)) { throw "standalone exe not found: $exe" }
-          gh release upload $tag $exe --clobber
 
       - name: Generate and upload update manifest
         shell: pwsh
@@ -92,12 +75,19 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           $tag = if ($env:GITHUB_REF -like "refs/tags/v*") { $env:GITHUB_REF_NAME } else { "latest" }
-          $exe = "src-tauri/target/release/Read King.exe"
-          if (-not (Test-Path -LiteralPath $exe)) { throw "standalone exe not found: $exe" }
           $config = Get-Content -LiteralPath "src-tauri/tauri.conf.json" -Raw -Encoding UTF8 | ConvertFrom-Json
           $version = [string]$config.version
-          $sha = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant()
-          $size = (Get-Item -LiteralPath $exe).Length
+          # Tauri 本地产物文件名为 “Read King_<version>_x64-setup.exe”（含空格），
+          # 上传到 GitHub Release 后附件名中的空格会被替换为点，因此清单 URL 固定使用点号文件名。
+          $assetName = "Read.King_${version}_x64-setup.exe"
+          $installer = "src-tauri/target/release/bundle/nsis/$assetName"
+          if (-not (Test-Path -LiteralPath $installer)) {
+            $candidate = Get-ChildItem -LiteralPath "src-tauri/target/release/bundle/nsis" -Filter "*${version}*_x64-setup.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+            if (-not $candidate) { throw "NSIS installer for $version not found under src-tauri/target/release/bundle/nsis" }
+            $installer = $candidate.FullName
+          }
+          $sha = (Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash.ToLowerInvariant()
+          $size = (Get-Item -LiteralPath $installer).Length
           $shortSha = $env:GITHUB_SHA.Substring(0, 7)
           $subject = (git log -n 20 --pretty=%s | Where-Object { $_ -and $_ -notmatch '^ci:' } | Select-Object -First 1 | Out-String).Trim()
           if (-not $subject) { $subject = "Read King 自动构建更新" }
@@ -106,9 +96,9 @@ jobs:
             commit = $env:GITHUB_SHA
             tag = $tag
             publishedAt = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
-            exeUrl = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/$tag/Read.King.exe"
-            exeSize = $size
-            exeSha256 = $sha
+            installerUrl = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/$tag/$assetName"
+            installerSize = $size
+            installerSha256 = $sha
             notes = "最新构建 $shortSha：$subject"
           }
           $manifest | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath "latest.json" -Encoding UTF8
@@ -128,6 +118,10 @@ jobs:
           if (-not $subject) { $subject = "Read King 自动构建更新" }
           $assets = gh release view $tag --json assets | ConvertFrom-Json
           foreach ($asset in $assets.assets) {
+            if ($asset.name -eq "Read.King.exe") {
+              gh release delete-asset $tag $asset.name -y
+              continue
+            }
             if ($asset.name -match '^Read\.King_.+_x64-setup\.exe$' -and $asset.name -ne "Read.King_${version}_x64-setup.exe") {
               gh release delete-asset $tag $asset.name -y
             }
@@ -136,14 +130,17 @@ jobs:
             "Read King 自动构建产物（由 GitHub Actions 在推送时自动打包）。",
             "",
             "**下载**",
-            "- Read.King_${version}_x64-setup.exe：Windows 安装包（NSIS，当前用户安装）",
-            "- Read.King.exe：免安装可执行文件，直接双击运行",
+            "- Read.King_${version}_x64-setup.exe：Windows 安装包（NSIS，当前用户安装，可自选安装路径与是否开机自启动；不再发布免安装 exe）",
+            "",
+            "**安装说明**",
+            "- 仅提供安装版：双击安装包后可在「选择安装位置」页指定安装目录，并在「启动选项」页勾选是否开机自动启动（安装后可在软件「设置 → 启动」中随时修改）。",
+            "- 书架数据库、WebView 缓存、更新安装包与更新脚本全部保存在安装目录下的 data 文件夹；卸载时勾选「删除应用数据」即可一并清理。",
+            "- 从 v0.1.x（含旧免安装版）升级到 v0.2.0 需要先手动下载一次安装包；之后在「设置 → 软件更新」中即可应用内更新。",
+            "- 首次以 v0.2.0 启动时会自动把旧版本留在 %APPDATA%\com.readking.desktop 的数据库迁移到安装目录下的 data 文件夹，书架、书源与阅读进度不丢失。",
             "",
             "**当前版本：v${version}**",
             "- 本次构建：$subject",
-            "- 应用内更新：在「设置 → 软件更新」检查更新，下载并通过 SHA-256 校验后原子替换当前正在运行的程序并重启。",
-            "- 更新只替换当前运行的 exe 文件，不改动桌面或其它目录中的其他副本；可在「设置 → 数据与存储 → 程序位置」确认当前运行的是哪份文件。",
-            "- 若从 v0.1.0 首次升级到 v0.1.1，请手动下载一次；之后即可使用修复后的应用内更新。",
+            "- 应用内更新：在「设置 → 软件更新」检查更新，下载官方安装包并通过大小与 SHA-256 校验后，退出软件静默覆盖原安装目录并自动重启，数据不受影响。",
             "- 软件不内置任何书源与书籍内容，书源由用户自行导入。"
           )
           $lines -join "`n" | Set-Content -LiteralPath "release_body.md" -Encoding UTF8

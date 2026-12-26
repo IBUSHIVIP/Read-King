@@ -63,7 +63,7 @@ export const updateStore = reactive({
         this.info.sha256 || null,
         this.info.size || null
       );
-      toast("更新已下载并通过校验，软件即将重启完成更新", "success", 4000);
+      toast("更新安装包已下载并通过校验，软件即将退出并自动覆盖当前安装目录", "success", 4000);
     } catch (err) {
       this.error = String(err);
       this.installing = false;

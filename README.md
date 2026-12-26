@@ -2,7 +2,7 @@
 
 **Read King** 是一款基于 **Tauri v2 + Rust + Vue 3 + TypeScript** 的 PC 端小说阅读器，目标功能与 Android「阅读 3.0」（Legado）保持一致，**兼容 Legado 书源 JSON 格式：导入现有书源即可直接搜索、查看详情、读目录、读正文，无需改写书源规则**。
 
-> 当前版本：**v0.1.1 开发预览版**
+> 当前版本：**v0.2.0 安装版**
 
 ## 界面预览
 
@@ -34,7 +34,8 @@
 | 书架 | ✅ | 封面卡片、最新章、「已读至第 N 章」、刷新目录、查看详情、删除（弹窗确认） |
 | 主题 | ✅ | 浅色（清新薄荷绿）/ 深色 / 跟随系统，侧边栏、正文卡片与**原生窗口标题栏**（软件名称所在的一行）同步适配；侧栏与内容区、卡片、按钮、输入框、弹窗均采用统一圆角矩形设计 |
 | 主题切换 | ✅ | 跟随系统 / 浅色 / 深色，保存到 `settings` 表，切换时同步更新 Windows 标题栏明暗主题 |
-| 应用内更新 | ✅ | 设置 → 软件更新 → 检查更新：读取 Release 中的 `latest.json` 并比较构建提交号与版本号；发现新版本后一键下载免安装 exe、校验大小与 SHA-256、原子替换当前运行的程序并重启。替换失败会保留旧版本并在下次启动时提示原因；设置页显示当前版本号、构建号与程序位置，更新只替换当前运行的这个 exe，不改动其他副本 |
+| 应用内更新 | ✅ | 设置 → 软件更新 → 检查更新：读取 Release 中的 `latest.json` 并比较构建提交号与版本号；发现新版本后一键下载**官方 NSIS 安装包**、校验大小与 SHA-256，退出后由 helper 静默运行安装包（`/S /UPDATE /D=原安装目录`）覆盖当前安装目录并重启。失败会保留原有安装并在下次启动时提示原因；设置页显示当前版本号、构建号、程序位置与数据目录 |
+| 安装与自启动 | ✅ | 仅提供真正安装到本地硬盘的 NSIS 安装包（不再发布免安装 exe）；安装时可自选安装目录（默认 `%LOCALAPPDATA%\Read King`，建议选择当前用户有写入权限的目录），并在「启动选项」页选择是否开机自动启动；安装后可在「设置 → 启动」随时开关；数据库、WebView 缓存、更新包与脚本全部位于安装目录下的 `data` 文件夹；卸载时勾选「删除应用数据」可一并清理 |
 | 发现页 | ⏸ 占位 | 页面框架已就绪，探索 / 发现书单待后续版本接入 |
 | 其他 | 🚧 规划中 | 书源编辑与调试、本地书 TXT/EPUB、替换净化、备份同步、RSS 等 |
 
@@ -90,13 +91,15 @@ ReadKing/
 │     └─ SettingsView.vue        # 设置：主题 / 软件更新 / 数据路径 / 开发进度
 └─ src-tauri/                    # 后端（Rust）
    ├─ Cargo.toml
-   ├─ tauri.conf.json
+   ├─ tauri.conf.json             # 含 appDirectoriesOverride: ./data，把应用数据固定在安装目录下
+   ├─ nsis/installer.nsi          # 自定义 NSIS 安装器模板（安装路径页 / 开机自启动选项 / data 目录卸载清理）
    ├─ capabilities/default.json
    ├─ build.rs                    # 把当前 Git 提交号编译进程序（供应用内更新比对）
    ├─ icons/                     # 应用图标（由 public/readking.svg 生成）
    └─ src/
       ├─ main.rs
-      ├─ lib.rs                  # 应用入口：初始化数据库、注册命令
+      ├─ lib.rs                  # 应用入口：迁移旧数据库、初始化数据库、注册命令
+      ├─ storage.rs              # 首次安装版启动时把旧 %APPDATA% 数据库迁移到安装目录 data 下
       ├─ db.rs                   # 数据表结构、迁移、查询方法、单元测试
       ├─ source.rs               # Legado 书源 JSON 解析（RuleSearch / RuleBookInfo / RuleToc / RuleContent）
       ├─ commands.rs             # Tauri IPC 命令（书源、搜索、详情、书架、目录、正文、进度、设置、应用内更新、窗口主题）
@@ -109,9 +112,14 @@ ReadKing/
 
 ## 四、数据存储位置
 
-- Windows：`%APPDATA%\com.readking.desktop\readking.db`（应用内「设置 → 数据与存储」可直接查看实际路径）
-- 数据库为 WAL 模式，首次启动自动创建全部数据表
-- 章节正文按需抓取成功后缓存到本地 `chapters` 表，二次阅读无需再次联网
+- v0.2.0 起全部数据都保存在**软件安装目录下的 `data` 文件夹**（应用内「设置 → 数据与存储」可直接查看实际路径）：
+  - `data\readking.db`：书架、书源、章节缓存与设置（WAL 模式，首次启动自动建表）
+  - `data\EBWebView\`：WebView2 运行时缓存（由 Tauri `appDirectoriesOverride: "./data"` 统一指定）
+  - `data\updates\`：应用内更新下载的安装包（安装完成后自动清理）
+  - `data\readking_update_helper.ps1`、`data\update_result.json`：应用内更新脚本与结果
+- 首次以 v0.2.0 安装版启动时，如果新 `data` 目录还没有数据库、而旧版本在 `%APPDATA%\com.readking.desktop\readking.db` 留有数据，会自动把旧数据库（含 WAL / SHM）迁移到安装目录的 `data` 文件夹并清理旧缓存，书架、书源与阅读进度不丢失。
+- 卸载时在卸载向导中勾选「删除应用数据」会连同安装目录下的 `data` 文件夹一起清理；不勾选则保留书架与阅读进度，重新安装到同一目录可继续使用。
+- 注意：由于数据保存在安装目录旁，请选择**当前用户有写入权限**的安装路径（默认 `%LOCALAPPDATA%\Read King`）；不建议安装到 `C:\Program Files` 等受系统保护的目录（当前用户安装模式无管理员权限写入）。
 
 ## 五、开发环境要求
 
@@ -127,7 +135,7 @@ cd ReadKing
 npm install
 npm run tauri dev        # 启动开发模式（热更新）
 npm run build            # 仅做前端类型检查 + 打包
-cargo test --manifest-path src-tauri/Cargo.toml --lib   # 运行 Rust 单元测试（22 passed, 3 个联网探针 ignored）
+cargo test --manifest-path src-tauri/Cargo.toml --lib   # 运行 Rust 单元测试（26 passed, 3 个联网探针 ignored）
 ```
 
 可选的联网冒烟测试（需要外网，结果依赖第三方书源站点可达性）：
@@ -149,40 +157,44 @@ git commit -m "说明本次改动"
 git push
 ```
 
-推送到 `main` 分支后，Actions 自动在 `windows-latest` 上执行 `npm ci` → `npm run tauri build`，把安装包与免安装可执行文件上传到 Releases 中的「**Read King 最新构建**」预发布条目（标签 `latest`），并生成 `latest.json`（版本、提交号、exe 下载地址、大小与 SHA-256）。软件内「设置 → 软件更新」会读取该清单进行应用内更新，每次推送覆盖更新。
+推送到 `main` 分支后，Actions 自动在 `windows-latest` 上执行 `npm ci` → `npm run tauri build`，只把 NSIS 安装包上传到 Releases 中的「**Read King 最新构建**」预发布条目（标签 `latest`），并生成 `latest.json`（版本、提交号、安装包下载地址、大小与 SHA-256，字段为 `installerUrl` / `installerSize` / `installerSha256`）。软件内「设置 → 软件更新」会读取该清单，下载安装包并静默覆盖原安装目录。每次推送还会自动删除 `latest` 中旧的安装包与遗留的免安装 `Read.King.exe`。
 
-> 注：GitHub 会把 Release 附件文件名中的空格显示为 `.`，因此页面上的附件名为 `Read.King_0.1.1_x64-setup.exe` 与 `Read.King.exe`，下载后重命名不影响使用。
+> 注：GitHub 会把 Release 附件文件名中的空格显示为 `.`，因此页面上的附件名为 `Read.King_0.2.0_x64-setup.exe`；v0.2.0 起不再发布免安装 `Read.King.exe`。
 
 ### 2. 正式发版（vX.Y.Z）
 
-1. **同步版本号**（三处保持一致）：
-   - `package.json` → `version`
-   - `src-tauri/Cargo.toml` → `version`
+1. **同步版本号**（五处保持一致）：
+   - `package.json` / `package-lock.json` → `version`
+   - `src-tauri/Cargo.toml` / `src-tauri/Cargo.lock`（根包 `read-king`）→ `version`
    - `src-tauri/tauri.conf.json` → `version`
 2. **提交并打标签推送**：
 
    ```powershell
-   git commit -am "release: v0.2.0"
-   git tag v0.2.0
+   git commit -am "release: v0.3.0"
+   git tag v0.3.0
    git push
-   git push origin v0.2.0
+   git push origin v0.3.0
    ```
 
-3. Actions 自动构建并生成正式 Release（名称为「Read King v0.2.0」，非预发布），附件为安装包与免安装可执行文件（`Read.King_0.2.0_x64-setup.exe`、`Read.King.exe`）
+3. Actions 自动构建并生成正式 Release（名称为「Read King v0.3.0」，非预发布），附件只有安装包 `Read.King_0.3.0_x64-setup.exe` 与 `latest.json`
 4. 在 GitHub 仓库的 **Actions** 页面查看构建日志，在 **Releases** 页面查看和下载产物
 
 ### 3. 本地可选验证（提交前建议执行）
 
 - `npm run build`：`vue-tsc --noEmit` 无报错、Vite 打包成功
-- `cargo test --manifest-path src-tauri/Cargo.toml --lib`：22 项单元测试全部通过（另有 3 项联网探针默认 ignored）
-- 如需本地生成与线上一致的 release 可执行文件用于冒烟：`npm run tauri build -- --no-bundle`（会先构建前端，再以 `custom-protocol` 特性编译并内嵌页面；产物为 `src-tauri/target/release/Read King.exe`）。注意不要只跑 `cargo build --release`，那样不会启用 `custom-protocol`，运行时仍会尝试连接开发服务器而显示 `localhost 拒绝连接`。产物目录已被 `.gitignore` 忽略，不会提交。
+- `cargo test --manifest-path src-tauri/Cargo.toml --lib`：26 项单元测试全部通过（另有 3 项联网探针默认 ignored）
+- 如需本地完整生成 NSIS 安装包验证安装流程：`npm run tauri build`，产物在 `src-tauri/target/release/bundle/nsis/Read King_<版本>_x64-setup.exe`（上传 GitHub 后附件显示为 `Read.King_<版本>_x64-setup.exe`）。注意不要只跑 `cargo build --release` 代替 `tauri build`，那样不会启用 `custom-protocol`，运行时仍会尝试连接开发服务器而显示 `localhost 拒绝连接`。调试完成后请删除 `dist/`、`node_modules/`、`src-tauri/target/`、`src-tauri/gen/` 等本地生成物，仓库只保留源码，由 GitHub Actions 统一打包发布。
 
 ## 八、常见问题
 
-- **应用内更新后，桌面上的 exe 看起来还是旧版本？**
-  - 软件内更新只会替换**当前正在运行的那个 exe 文件**，不会改动桌面或其它目录中另外存放的副本、快捷方式；如果从其它副本启动，那个副本仍是旧版。可在「设置 → 数据与存储 → 程序位置」确认当前运行的到底是哪一份文件。
-  - v0.1.1 起界面侧栏与「设置 → 软件更新」都会显示版本号（如 `v0.1.1`）和构建短哈希，Windows 文件属性的文件版本也会随版本号变化；v0.1.0 时期版本号一直未变，容易被误认为没有更新。
-  - 旧版 helper 在文件被短暂占用时可能静默跳过替换；v0.1.1 已改为原子替换并重试，失败会保留旧版并在下次启动时弹出失败原因。首次从 v0.1.0 升级到 v0.1.1 仍需手动下载一次，此后即可使用修复后的应用内更新。
+- **从旧版本（v0.1.x 或免安装版）升级到 v0.2.0 后，旧版本还能应用内更新吗？**
+  - 不能直接应用内升级：v0.2.0 起 Release 只提供 NSIS 安装包，不再上传免安装 `Read.King.exe`，旧版本的更新器找不到原来的 exe。请手动下载一次 `Read.King_0.2.0_x64-setup.exe` 安装；安装后首次启动会自动迁移旧数据库到安装目录的 `data` 文件夹，之后即可在软件内使用应用内更新。
+- **应用内更新后为什么桌面/其它目录的旧 exe 不受影响？**
+  - v0.2.0 起应用内更新改为下载官方安装包并静默覆盖**当前正在运行的软件所在的安装目录**（即设置页「程序位置」所在目录），同时刷新卸载信息；不会修改桌面或其它目录中另外存放的旧免安装副本，建议删除旧副本并统一从开始菜单/桌面快捷方式启动安装版。
+  - 界面侧栏与「设置 → 软件更新」都会显示版本号（如 `v0.2.0`）和构建短哈希，Windows 文件属性的文件版本也会随版本号变化。
+  - 如果更新失败，helper 会重新启动原安装目录中的程序，并在下次启动时弹出失败原因；也可到 GitHub Releases 手动下载最新安装包覆盖安装（数据在 `data` 文件夹中，不会被覆盖）。
+- **为什么安装器提醒不要装到 `C:\Program Files`？**
+  - 安装包是当前用户模式（无需管理员权限），且书架数据库、WebView 缓存等全部存放在安装目录下的 `data` 文件夹，因此请选择当前用户有写入权限的目录（默认 `%LOCALAPPDATA%\Read King`，也可以如 `D:\Apps\Read King`）。安装器里可自定义安装路径，并可勾选是否开机自动启动；安装后也可在「设置 → 启动」里随时开关。
 - **`npm run tauri build` 打包最后一步提示下载超时（`timeout: global`）**：Tauri 首次打包需要从 GitHub 下载 NSIS 及插件，网络慢时可能超时。直接重试即可；如果反复超时，可手动把 `nsis-3.13.zip`、`nsis_tauri_utils.zip` 解压到 `%LOCALAPPDATA%\tauri\` 对应目录（`nsis-3.13\`、`NSIS-plugins\nsis_tauri_utils-0.6.1\`）。
 - **`cargo` 不在 PATH**：Rust 默认装在 `%USERPROFILE%\.cargo\bin`，重开终端或手动把该目录加入 PATH。
 - **换机器构建需要**：Rust（MSVC 工具链）、VS 2022 Build Tools（C++ 生成工具 + Windows SDK）、Node.js 22+、WebView2 Runtime。
