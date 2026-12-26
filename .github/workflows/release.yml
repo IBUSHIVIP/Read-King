@@ -113,3 +113,38 @@ jobs:
           }
           $manifest | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath "latest.json" -Encoding UTF8
           gh release upload $tag latest.json --clobber
+
+      - name: Refresh latest release notes and prune old installers
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          $tag = if ($env:GITHUB_REF -like "refs/tags/v*") { $env:GITHUB_REF_NAME } else { "latest" }
+          if ($tag -ne "latest") { exit 0 }
+          $config = Get-Content -LiteralPath "src-tauri/tauri.conf.json" -Raw -Encoding UTF8 | ConvertFrom-Json
+          $version = [string]$config.version
+          $subject = (git log -1 --pretty=%s | Out-String).Trim()
+          if (-not $subject) { $subject = "Read King 自动构建更新" }
+          $assets = gh release view $tag --json assets | ConvertFrom-Json
+          foreach ($asset in $assets.assets) {
+            if ($asset.name -match '^Read\.King_.+_x64-setup\.exe$' -and $asset.name -ne "Read.King_${version}_x64-setup.exe") {
+              gh release delete-asset $tag $asset.name -y
+            }
+          }
+          $lines = @(
+            "Read King 自动构建产物（由 GitHub Actions 在推送时自动打包）。",
+            "",
+            "**下载**",
+            "- Read.King_${version}_x64-setup.exe：Windows 安装包（NSIS，当前用户安装）",
+            "- Read.King.exe：免安装可执行文件，直接双击运行",
+            "",
+            "**当前版本：v${version}**",
+            "- 本次构建：$subject",
+            "- 应用内更新：在「设置 → 软件更新」检查更新，下载并通过 SHA-256 校验后原子替换当前正在运行的程序并重启。",
+            "- 更新只替换当前运行的 exe 文件，不改动桌面或其它目录中的其他副本；可在「设置 → 数据与存储 → 程序位置」确认当前运行的是哪份文件。",
+            "- 若从 v0.1.0 首次升级到 v0.1.1，请手动下载一次；之后即可使用修复后的应用内更新。",
+            "- 软件不内置任何书源与书籍内容，书源由用户自行导入。"
+          )
+          $lines -join "`n" | Set-Content -LiteralPath "release_body.md" -Encoding UTF8
+          gh release edit $tag --notes-file release_body.md
